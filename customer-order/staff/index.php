@@ -1,12 +1,17 @@
 <?php
 require_once __DIR__ . "/../../includes/auth.php";
+require_once __DIR__ . "/../order_rules.php";
 require_once __DIR__ . "/../../includes/layout.php";
 
 // Only Staff can access
-require_role("staff");
+order_require_role("staff");
 
 // Get search keyword
-$q = trim($_GET["q"] ?? "");
+$q = trim((string)($_GET["q"] ?? ""));
+$statusFilter = in_array($_GET["status"] ?? "", ORDER_STATUS, true) ? $_GET["status"] : "";
+
+// QAS-3: "ORD-007" or "7" both find order 7
+$idQ = preg_replace('/^ORD-?0*/i', '', $q);
 
 // Retrieve customer orders
 $stmt = $pdo->prepare("
@@ -27,8 +32,10 @@ $stmt = $pdo->prepare("
         ON co.order_id = od.order_id
     LEFT JOIN product p
         ON od.product_id = p.product_id
-    WHERE co.customer_name LIKE ?
+    WHERE (co.customer_name LIKE ?
        OR CAST(co.order_id AS CHAR) LIKE ?
+       OR co.customer_phone LIKE ?)
+      AND (? = '' OR co.order_status = ?)
     GROUP BY
         co.order_id,
         co.customer_name,
@@ -40,7 +47,7 @@ $stmt = $pdo->prepare("
     ORDER BY co.order_id DESC
 ");
 
-$stmt->execute(["%$q%", "%$q%"]);
+$stmt->execute(["%$q%", "%$idQ%", "%$q%", $statusFilter, $statusFilter]);
 $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Calculate summary cards
@@ -67,6 +74,7 @@ page_start(
     "/customer-order/staff/add_order.php",
     "Add Order"
 );
+order_styles();
 ?>
 
 <!-- Summary Cards -->
@@ -121,14 +129,26 @@ page_start(
             <input
                 type="text"
                 name="q"
-                placeholder="Search order ID or customer..."
+                placeholder="Search order ID, customer or phone..."
                 value="<?= e($q) ?>"
+                aria-label="Search orders"
                 style="width:260px"
             >
+
+            <select name="status" aria-label="Filter by status">
+                <option value="">All statuses</option>
+                <?php foreach (ORDER_STATUS as $s): ?>
+                    <option <?= $statusFilter === $s ? "selected" : "" ?>><?= e($s) ?></option>
+                <?php endforeach; ?>
+            </select>
 
             <button type="submit" class="btn">
                 Search
             </button>
+
+            <?php if ($q !== "" || $statusFilter !== ""): ?>
+                <a class="btn" href="<?= e(rtrim(BASE, "/") . "/customer-order/staff/index.php") ?>">Clear</a>
+            <?php endif; ?>
 
         </form>
 
@@ -173,9 +193,8 @@ page_start(
                         <td>
                             <b><?= e($order["customer_name"]) ?></b>
 
-                            <small>
-                                <?= e($order["customer_phone"] ?? "") ?>
-                            </small>
+                            <!-- Phone partly hidden in the list -->
+                            <small><?= e(mask_phone($order["customer_phone"] ?? "")) ?></small>
                         </td>
 
                         <!-- Date -->
@@ -231,7 +250,8 @@ page_start(
                                         "pencil"
                                     ) ?>
 
-                                    <!-- Cancel Order -->
+                                    <?php if (in_array("Cancelled", ORDER_FLOW[$order["order_status"]] ?? [], true)): ?>
+                                    <!-- Cancel Order (not allowed once Shipped) -->
                                     <form
                                         method="POST"
                                         action="<?= e(
@@ -262,6 +282,7 @@ page_start(
                                         </button>
 
                                     </form>
+                                    <?php endif; ?>
 
                                 <?php endif; ?>
 

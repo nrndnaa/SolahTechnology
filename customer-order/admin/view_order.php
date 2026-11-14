@@ -1,9 +1,10 @@
 <?php
 require_once __DIR__ . "/../../includes/auth.php";
+require_once __DIR__ . "/../order_rules.php";
 require_once __DIR__ . "/../../includes/layout.php";
 
 // Only Admin can access
-require_role("admin");
+order_require_role("admin");
 
 // Get Order ID from URL
 $orderId = filter_input(INPUT_GET, "id", FILTER_VALIDATE_INT);
@@ -69,6 +70,7 @@ page_start(
     "Order Details",
     "View customer information and purchased products."
 );
+order_styles();
 ?>
 
 <!-- Back Button -->
@@ -250,28 +252,63 @@ page_start(
 </section>
 
 <!-- Action Buttons -->
+<?php
+$status = $order["order_status"];
+$base = rtrim(BASE, "/") . "/customer-order/admin/";
+// R2: only the next allowed statuses are offered (Cancelled has its own button)
+$nextSteps = array_values(array_diff(ORDER_FLOW[$status] ?? [], ["Cancelled"]));
+?>
 <div style="
     display:flex;
+    flex-wrap:wrap;
     justify-content:flex-end;
+    align-items:center;
     gap:10px;
     margin-bottom:20px;
 ">
 
-    <a
-        href="<?= e(rtrim(BASE, "/") . "/customer-order/admin/index.php") ?>"
-        class="btn"
-    >
-        Back
-    </a>
+    <a href="<?= e($base . "index.php") ?>" class="btn">Back</a>
 
-    <a
-        href="<?= e(rtrim(BASE, "/") . "/customer-order/admin/edit_order.php?id=" . $orderId) ?>"
-        class="btn gold"
-    >
-        <i data-lucide="pencil"
-           style="width:16px;height:16px"></i>
-        Edit Order
-    </a>
+    <?php foreach ($nextSteps as $next): ?>
+        <!-- One-click status update -->
+        <form method="POST" action="<?= e($base . "change_status.php") ?>" class="inline">
+            <?= csrf_field() ?>
+            <input type="hidden" name="order_id" value="<?= (int)$orderId ?>">
+            <input type="hidden" name="to" value="<?= e($next) ?>">
+            <button type="submit" class="btn gold">
+                <i data-lucide="arrow-right-circle" style="width:16px;height:16px"></i>
+                Mark as <?= e($next) ?>
+            </button>
+        </form>
+    <?php endforeach; ?>
+
+    <?php if (!in_array($status, ORDER_LOCKED, true)): ?>
+        <a href="<?= e($base . "edit_order.php?id=" . $orderId) ?>" class="btn">
+            <i data-lucide="pencil" style="width:16px;height:16px"></i>
+            Edit Order
+        </a>
+    <?php endif; ?>
+
+    <?php if (in_array("Cancelled", ORDER_FLOW[$status] ?? [], true)): ?>
+        <form method="POST" action="<?= e($base . "cancel_order.php") ?>" class="inline"
+              onsubmit="return confirm('Cancel order <?= e(order_code($orderId)) ?>? Its products will be returned to stock.');">
+            <?= csrf_field() ?>
+            <input type="hidden" name="order_id" value="<?= (int)$orderId ?>">
+            <input type="hidden" name="back" value="view">
+            <button type="submit" class="btn">
+                <i data-lucide="ban" style="width:16px;height:16px"></i>
+                Cancel Order
+            </button>
+        </form>
+    <?php endif; ?>
+
+    <?php if (in_array($status, ORDER_DELETABLE, true)): ?>
+        <!-- Delete only for Pending / Cancelled -->
+        <a href="<?= e($base . "delete_order.php?id=" . $orderId) ?>" class="btn" style="color:#c0392b">
+            <i data-lucide="trash-2" style="width:16px;height:16px"></i>
+            Delete
+        </a>
+    <?php endif; ?>
 
 </div>
 

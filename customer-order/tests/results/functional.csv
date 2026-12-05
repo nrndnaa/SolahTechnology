@@ -1,0 +1,32 @@
+id,suite,risk,technique,title,input,expected,actual,status
+TC-F01,"QAS-1 Functional Correctness","R1,R4",Functional,"Create a valid order with 2 products","Mouse ×3 @ RM69, Printer ×2 @ RM749","Saved; total RM 1,705.00; mouse stock −3","Saved ORD-004, total RM 1,705.00, mouse stock 48→45",Pass
+TC-F02,"QAS-1 Functional Correctness",R1,"Boundary value","Quantity 0 (below minimum)","Mouse ×0","Rejected with message; 0 orders saved","Rejected: Quantity must be at least 1.; orders unchanged",Pass
+TC-F03,"QAS-1 Functional Correctness",R1,"Boundary value","Quantity 1 (minimum)","Mouse ×1",Saved,"Saved ORD-005",Pass
+TC-F04,"QAS-1 Functional Correctness",R4,"Boundary value","Quantity = stock + 1","Toner ×4 (stock 3)","Rejected: only 3 in stock; stock unchanged","Rejected: Only 3 unit(s) of ""HP 79A Black Toner"" in stock.; stock 3",Pass
+TC-F05,"QAS-1 Functional Correctness",R4,"Boundary value","Quantity = stock (maximum)","Toner ×3 (stock 3)","Saved; stock becomes 0","Saved ORD-006; stock 0",Pass
+TC-F06,"QAS-1 Functional Correctness",R4,Functional,"Order an out-of-stock product","SSD (stock 0) ×1","Rejected: out of stock","Rejected: ""Samsung 980 NVMe 1TB"" is out of stock.",Pass
+TC-F07,"QAS-1 Functional Correctness",R1,Functional,"Empty customer name","Name = """"","Rejected: 'Customer name is required.'; nothing saved","Rejected: Customer name is required.",Pass
+TC-F08,"QAS-1 Functional Correctness",R1,Functional,"Invalid and valid phone numbers","12345, abc-defg, 012345, +1 555…; +60 13-998 7766","4 invalid rejected; valid Malaysian number saved","All invalid rejected; valid saved",Pass
+TC-F09,"QAS-1 Functional Correctness",R1,"Equivalence partitioning","Non-whole-number quantities","1.5, -1, abc, (empty), 1e2","All rejected","All rejected",Pass
+TC-F10,"QAS-1 Functional Correctness",R1,Functional,"Same product selected twice","Mouse ×1 and Mouse ×2","Rejected with message","Rejected: This product is already in the order. Change its quantity instead.",Pass
+TC-F11,"QAS-1 Functional Correctness",R1,"Boundary value","Order date in the future","Today + 3 days",Rejected,"Rejected: Order date cannot be in the future.",Pass
+TC-F12,"QAS-1 Functional Correctness",R1,Functional,"Decimal price total is exact","Mouse ×3 @ RM45.90","Subtotal and total = RM 137.70","Subtotal RM 137.70, total RM 137.70",Pass
+TC-F13,"QAS-1 Functional Correctness",R1,Functional,"Order an inactive product","Ryzen CPU (Inactive) ×1",Rejected,"Rejected: ""AMD Ryzen 5 7600"" is inactive and cannot be ordered.",Pass
+TC-F14,"QAS-1 Functional Correctness",R1,Functional,"Price is taken from the database","RTX ×1 (form sends no price)","Unit price = product price RM 1,349.00","Unit price RM 1,349.00",Pass
+TC-F15,"QAS-1 Functional Correctness","R1,R4",Functional,"Change quantity while Pending","ORD-009: RTX 1 → 2","Total RM 2,698.00; stock −1","Total RM 2,698.00; stock 3→2",Pass
+TC-F16,"QAS-1 Functional Correctness",R1,Functional,"Change quantity after the order is processed","ORD-009 (Processing)",Rejected,"Rejected: Products and quantities cannot be changed after the order is processed.",Pass
+TC-F17,"QAS-1 Functional Correctness",R2,"State transition","Allowed change Processing → Packed",ORD-009,"Status = Packed","Processing → Packed",Pass
+TC-F18,"QAS-1 Functional Correctness",R2,"State transition","Skipping steps is blocked","Pending → Delivered / Shipped / Pending","All rejected; status stays Pending","All rejected; status Pending",Pass
+TC-F19,"QAS-1 Functional Correctness",R2,"State transition","Edit form posts a status that is not allowed","Pending → Delivered via edit form",Rejected,"Rejected: Status cannot change from Pending to Delivered.",Pass
+TC-F20,"QAS-1 Functional Correctness",R2,"State transition","Delivered order is final","ORD-010 Delivered → Pending / Cancelled","Both rejected","Both rejected",Pass
+TC-F21,"QAS-1 Functional Correctness",R4,Integration,"Cancel returns products to stock","ORD-011: Lenovo ×2","Status Cancelled; stock +2","Cancelled; stock 12→14",Pass
+TC-F22,"QAS-1 Functional Correctness","R2,R4","State transition","Cancel an already cancelled order",ORD-011,"Rejected; stock not returned twice","Rejected; stock 14",Pass
+TC-F23,"QAS-1 Functional Correctness",R2,"State transition","Cancel a Shipped order",ORD-012,Rejected,"Rejected: Status cannot change from Shipped to Cancelled.",Pass
+TC-F24,"QAS-1 Functional Correctness",R3,Functional,"Admin deletes a Delivered (completed) order",ORD-010,"Rejected; record kept","Rejected: Delivered orders cannot be deleted. The order history must be kept.; record kept",Pass
+TC-F25,"QAS-1 Functional Correctness",R3,Functional,"Admin deletes a Packed order",ORD-009,"Rejected: cancel first","Rejected: A Packed order cannot be deleted. Cancel it first.",Pass
+TC-F26,"QAS-1 Functional Correctness",R3,Functional,"Staff deletes an order",ORD-013,"Rejected: admin only","Rejected: Only admin can delete orders.",Pass
+TC-F27,"QAS-1 Functional Correctness","R3,R4",Functional,"Admin deletes a Pending duplicate order","ORD-013: Printer ×2","Deleted; stock +2","Deleted; stock 5→7",Pass
+TC-F28,"QAS-1 Functional Correctness",R4,Integration,"Two staff sell the last stock at the same time","Custom PC ×6, stock drops to 1 before save","Rejected; nothing saved; stock not negative","Rejected; orders unchanged; stock 1",Pass
+TC-F31,"QAS-1 Functional Correctness",R2,"State transition","All 30 status changes: 7 allowed are saved, 23 not allowed are blocked","Every pair of Pending, Processing, Packed, Shipped, Delivered, Cancelled","7/7 allowed saved; 23/23 blocked (status unchanged)","7/7 allowed saved; 23/23 blocked",Pass
+TC-F29,"QAS-1 Functional Correctness",R1,"Database check","All saved totals = quantity × unit price","42 orders in the test database","0 problems (100% correct)","0 problem(s)",Pass
+TC-F30,"QAS-1 Functional Correctness",R1,"Database check","Data check detects a wrong total","ORD-001 total changed by RM1 directly in the database","Problem reported for ORD-001","ORD-001: total RM 2,200.00 is not the sum of its products (RM 2,199.00).",Pass

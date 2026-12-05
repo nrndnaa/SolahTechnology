@@ -23,10 +23,7 @@ $stmt = $pdo->prepare("
         co.total_amount,
         co.payment_status,
         co.order_status,
-        GROUP_CONCAT(
-            CONCAT(p.product_name, ' x', od.quantity)
-            SEPARATOR ', '
-        ) AS items
+        " . sql_items_list($pdo) . " AS items
     FROM customer_order co
     LEFT JOIN order_detail od
         ON co.order_id = od.order_id

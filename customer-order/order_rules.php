@@ -25,6 +25,9 @@ if (!headers_sent()) {
     header("X-Content-Type-Options: nosniff");
 }
 
+/** CF-4 (T11 Revoke Access): an order session ends after 15 minutes without activity. */
+if (!defined("ORDER_IDLE_LIMIT")) define("ORDER_IDLE_LIMIT", 15 * 60);
+
 /**
  * Not logged in -> login page. Wrong role -> HTTP 403 "Access denied" with no customer data.
  * (The shared require_role() only redirects to the dashboard without a message.)
@@ -34,8 +37,41 @@ function order_require_role($role) {
         flash("Please log in to continue.", true);
         go("/auth/login.php");
     }
+
+    // CF-4 (T11): idle for more than 15 minutes -> end the session and ask for a new login
+    $last = (int)($_SESSION["last_activity"] ?? time());
+    if (time() - $last > ORDER_IDLE_LIMIT) {
+        $_SESSION = [];
+        session_regenerate_id(true);
+        flash("Your session ended after 15 minutes without activity. Please log in again.", true);
+        go("/auth/login.php");
+    }
+    $_SESSION["last_activity"] = time();
+
+    // CF-3 (T10): a temporary password set by the admin must be changed before any order page opens
+    global $pdo;
+    if (order_must_change_password($pdo, user()["id"])) {
+        go("/auth/change_password.php");
+    }
+
     if (user()["role"] !== $role) {
         order_deny_access();
+    }
+}
+
+/*
+ * CF-3: the "must change password" flag is kept in this module's own table (order_password_reset),
+ * so the shared user table and the shared login page are not changed.
+ * Create the table once with customer-order/order_security.sql.
+ */
+function order_must_change_password(PDO $pdo, $userId) {
+    try {
+        $st = $pdo->prepare("SELECT must_change FROM order_password_reset WHERE user_id = ?");
+        $st->execute([$userId]);
+        return (int)$st->fetchColumn() === 1;
+    } catch (PDOException $e) {
+        error_log("order_password_reset table missing: run customer-order/order_security.sql");
+        return false;
     }
 }
 
@@ -130,6 +166,13 @@ function can_change_status($from, $to) {
 /** " FOR UPDATE" row lock on MySQL (ignored on other databases used for testing). */
 function sql_lock(PDO $pdo) {
     return $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === "mysql" ? " FOR UPDATE" : "";
+}
+
+/** "Mouse x2, Printer x1" list for the order table (MySQL syntax, or SQLite in the automated tests). */
+function sql_items_list(PDO $pdo) {
+    return $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === "mysql"
+        ? "GROUP_CONCAT(CONCAT(p.product_name, ' x', od.quantity) SEPARATOR ', ')"
+        : "GROUP_CONCAT(p.product_name || ' x' || od.quantity, ', ')";
 }
 
 /** QAS-3: show an error message beside the field. */

@@ -2,6 +2,7 @@
 require_once __DIR__ . "/../../includes/auth.php";
 require_once __DIR__ . "/../order_rules.php";
 require_once __DIR__ . "/../../includes/layout.php";
+/** @var PDO $pdo */
 
 // QAS-2: only admin can access this page
 order_require_role("admin");

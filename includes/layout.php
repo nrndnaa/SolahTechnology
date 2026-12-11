@@ -1,6 +1,7 @@
 <?php
 
-function nav_items() {
+function nav_items()
+{
     return user()["role"] === "admin"
         ? [
             ["Dashboard", "/dashboard.php", "layout-dashboard"],
@@ -11,21 +12,23 @@ function nav_items() {
         ]
         : [
             ["Dashboard", "/dashboard.php", "layout-dashboard"],
+            ["Product Management", "/product/index.php", "package"],
             ["Inventory & Stock", "/inventory-stock/staff/index.php", "boxes"],
             ["Customer Orders", "/customer-order/staff/index.php", "shopping-bag"]
         ];
 }
 
 // Start page layout
-function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
-
+function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "")
+{
     $u = user();
     $admin = $u["role"] === "admin";
+    $base = rtrim(BASE, "/");
 
-    // Current page URL
-    $cur = parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
+    // Current page URL (extra slashes removed so the active menu always matches)
+    $cur = preg_replace('#/+#', '/', parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH));
 
-    ?>
+?>
     <!doctype html>
     <html lang="en">
 
@@ -37,12 +40,167 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
 
         <link
             href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap"
-            rel="stylesheet"
-        >
+            rel="stylesheet">
 
         <script src="https://cdn.jsdelivr.net/npm/lucide@0.577.0/dist/umd/lucide.min.js"></script>
 
-        <link rel="stylesheet" href="<?= rtrim(BASE, "/") ?>/assets/style.css">
+        <link rel="stylesheet" href="<?= $base ?>/assets/style.css">
+
+        <style>
+            /* ---------- Sidebar: menu scrolls, user + logout stay at the bottom ---------- */
+            .side {
+                display: flex;
+                flex-direction: column;
+            }
+
+            .side nav {
+                flex: 1;
+                min-height: 0;
+                overflow-y: auto;
+            }
+
+            .side-foot {
+                margin-top: 14px;
+                padding-top: 14px;
+                border-top: 1px solid #2C2C31;
+                display: grid;
+                gap: 10px;
+            }
+
+            .side-foot .me {
+                position: static;
+            }
+
+            .me .who {
+                min-width: 0;
+            }
+
+            .me .who b,
+            .me .who small {
+                display: block;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            .logout {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 9px;
+                padding: 11px;
+                border-radius: 10px;
+                border: 1px solid #2C2C31;
+                color: #C0C0C8;
+                font-weight: 600;
+                font-size: 13px;
+                text-decoration: none;
+                transition: background .15s, border-color .15s, color .15s;
+            }
+
+            .logout:hover {
+                background: #C0443C;
+                border-color: #C0443C;
+                color: #fff;
+            }
+
+            /* ---------- Header ---------- */
+            .top {
+                position: sticky;
+                top: 0;
+                z-index: 20;
+                min-height: 60px;
+            }
+
+            .top .menu {
+                display: inline-grid;
+                cursor: pointer;
+            }
+
+            .crumb {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                min-width: 0;
+                font-size: 13px;
+                color: var(--muted);
+            }
+
+            .crumb b {
+                color: var(--ink);
+                font-weight: 600;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            .role-chip {
+                margin-left: auto;
+                display: inline-flex;
+                align-items: center;
+                gap: 7px;
+                padding: 6px 12px;
+                border: 1px solid var(--gold2);
+                border-radius: 999px;
+                color: var(--gold);
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: .1em;
+                text-transform: uppercase;
+                white-space: nowrap;
+            }
+
+            /* ---------- Sidebar open / close ---------- */
+            .main {
+                transition: margin-left .25s;
+            }
+
+            .scrim {
+                display: none;
+            }
+
+            @media (min-width: 861px) {
+                html.side-closed .side {
+                    transform: translateX(-100%);
+                }
+
+                html.side-closed .main {
+                    margin-left: 0;
+                }
+            }
+
+            @media (max-width: 860px) {
+                .side.open+.scrim {
+                    display: block;
+                    position: fixed;
+                    inset: 0;
+                    background: rgba(0, 0, 0, .45);
+                    z-index: 25;
+                }
+            }
+        </style>
+
+        <script>
+            // Restore the sidebar state before the page is painted (desktop only)
+            try {
+                if (localStorage.getItem("sideClosed") === "1") {
+                    document.documentElement.classList.add("side-closed");
+                }
+            } catch (e) {}
+
+            // Open / close the sidebar (desktop and mobile)
+            function toggleSide() {
+                var side = document.getElementById("side");
+                if (window.matchMedia("(max-width: 860px)").matches) {
+                    side.classList.toggle("open");
+                } else {
+                    var closed = document.documentElement.classList.toggle("side-closed");
+                    try {
+                        localStorage.setItem("sideClosed", closed ? "1" : "0");
+                    } catch (e) {}
+                }
+            }
+        </script>
 
     </head>
 
@@ -59,9 +217,7 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
 
                 <div>
                     <b>SOLAHTECH</b>
-                    <small>
-                        <?= $admin ? "Admin portal" : "Staff portal" ?>
-                    </small>
+                    <small><?= $admin ? "Admin portal" : "Staff portal" ?></small>
                 </div>
 
             </div>
@@ -71,57 +227,55 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
 
                 <?php foreach (nav_items() as [$label, $url, $icon]):
 
-                    $menuPath = rtrim(BASE, "/") . $url;
+                    $menuPath = $base . $url;
                     $menuFolder = dirname($menuPath);
 
-                    // Check active menu
+                    // Active menu
                     $on = ($cur === $menuPath);
 
-                    // Highlight submenu pages too
-                    if (!$on && $menuFolder !== rtrim(BASE, "/")) {
+                    // Highlight sub pages too (not for Dashboard, which sits in the root folder)
+                    if (!$on && $menuFolder !== $base) {
                         $on = str_starts_with($cur, $menuFolder . "/");
                     }
 
                 ?>
 
-                    <a
-                        class="nav <?= $on ? "on" : "" ?>"
-                        href="<?= e($menuPath) ?>"
-                    >
-
-                        <i
-                            data-lucide="<?= e($icon) ?>"
-                            style="width:18px;height:18px"
-                        ></i>
-
+                    <a class="nav <?= $on ? "on" : "" ?>" href="<?= e($menuPath) ?>">
+                        <i data-lucide="<?= e($icon) ?>" style="width:18px;height:18px"></i>
                         <span><?= e($label) ?></span>
-
                     </a>
 
                 <?php endforeach; ?>
 
             </nav>
 
-            <!-- User Profile -->
-            <div class="me">
+            <!-- Bottom of sidebar: user + logout -->
+            <div class="side-foot">
 
-                <div class="av">
-                    <?= e(strtoupper(substr($u["name"], 0, 1))) ?>
+                <div class="me">
+
+                    <div class="av">
+                        <?= e(strtoupper(substr($u["name"], 0, 1))) ?>
+                    </div>
+
+                    <div class="who">
+                        <b style="font-size:12px"><?= e($u["name"]) ?></b>
+                        <small><?= $admin ? "Inventory administrator" : "Store staff" ?></small>
+                    </div>
+
                 </div>
 
-                <div>
-                    <b style="font-size:12px">
-                        <?= e($u["name"]) ?>
-                    </b>
-
-                    <small>
-                        <?= $admin ? "Inventory administrator" : "Store staff" ?>
-                    </small>
-                </div>
+                <a class="logout" href="<?= e($base . "/auth/logout.php") ?>">
+                    <i data-lucide="log-out" style="width:16px;height:16px"></i>
+                    Logout
+                </a>
 
             </div>
 
         </aside>
+
+        <!-- Dark backdrop on mobile: tap to close the sidebar -->
+        <div class="scrim" onclick="document.getElementById('side').classList.remove('open')"></div>
 
         <!-- Main Content -->
         <div class="main">
@@ -132,30 +286,22 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
                 <button
                     class="ib menu"
                     type="button"
-                    onclick="document.getElementById('side').classList.toggle('open')"
-                >
-                    <i data-lucide="menu"></i>
+                    onclick="toggleSide()"
+                    aria-label="Toggle sidebar"
+                    title="Open / close sidebar">
+                    <i data-lucide="menu" style="width:16px;height:16px"></i>
                 </button>
 
-                <span
-                    style="margin-left:auto"
-                    class="uname"
-                >
+                <div class="crumb">
+                    <span>SolahTech</span>
+                    <span>/</span>
+                    <b><?= e($title) ?></b>
+                </div>
+
+                <span class="role-chip">
+                    <i data-lucide="<?= $admin ? "shield-check" : "user" ?>" style="width:13px;height:13px"></i>
                     <?= e(ucfirst($u["role"])) ?>
                 </span>
-
-                <a
-                    class="btn"
-                    href="<?= e(rtrim(BASE, "/") . "/auth/logout.php") ?>"
-                    style="min-height:36px"
-                >
-                    <i
-                        data-lucide="log-out"
-                        style="width:15px;height:15px"
-                    ></i>
-
-                    Logout
-                </a>
 
             </header>
 
@@ -165,33 +311,16 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
                 <section class="ptop">
 
                     <div>
-
-                        <div class="kick">
-                            <?= e($kick) ?>
-                        </div>
-
+                        <div class="kick"><?= e($kick) ?></div>
                         <h1><?= e($title) ?></h1>
-
-                        <p class="desc">
-                            <?= e($desc) ?>
-                        </p>
-
+                        <p class="desc"><?= e($desc) ?></p>
                     </div>
 
                     <?php if ($addUrl): ?>
 
-                        <a
-                            class="btn gold"
-                            href="<?= e(rtrim(BASE, "/") . $addUrl) ?>"
-                        >
-
-                            <i
-                                data-lucide="plus"
-                                style="width:16px;height:16px"
-                            ></i>
-
+                        <a class="btn gold" href="<?= e($base . $addUrl) ?>">
+                            <i data-lucide="plus" style="width:16px;height:16px"></i>
                             <?= e($addLabel) ?>
-
                         </a>
 
                     <?php endif; ?>
@@ -212,12 +341,13 @@ function page_start($kick, $title, $desc, $addUrl = null, $addLabel = "") {
 
                 <?php endif; ?>
 
-    <?php
-}
+            <?php
+        }
 
-// End page layout
-function page_end() {
-    ?>
+        // End page layout
+        function page_end()
+        {
+            ?>
 
             </main>
 
@@ -228,50 +358,53 @@ function page_end() {
         </script>
 
     </body>
+
     </html>
 
-    <?php
-}
+<?php
+        }
 
-// Icon button link
-function ib($href, $icon, $cls = "") {
+        // Icon button link
+        function ib($href, $icon, $cls = "")
+        {
 
-    $url = rtrim(BASE, "/") . $href;
+            $url = rtrim(BASE, "/") . $href;
 
-    return '<a class="ib ' . e($cls) . '"
+            return '<a class="ib ' . e($cls) . '"
                 href="' . e($url) . '">
                 <i data-lucide="' . e($icon) . '"
                    style="width:16px;height:16px"></i>
             </a>';
-}
+        }
 
-// Icon button for POST actions
-function ib_post($action, $id, $icon, $confirm, $extra = []) {
+        // Icon button for POST actions
+        function ib_post($action, $id, $icon, $confirm, $extra = [])
+        {
 
-    $h = '<form method="post" class="inline"
+            $h = '<form method="post" class="inline"
             onsubmit="return confirm(' . e(json_encode($confirm)) . ')">';
 
-    $h .= csrf_field();
+            $h .= csrf_field();
 
-    $h .= '<input type="hidden" name="action"
+            $h .= '<input type="hidden" name="action"
                    value="' . e($action) . '">';
 
-    $h .= '<input type="hidden" name="id"
+            $h .= '<input type="hidden" name="id"
                    value="' . (int)$id . '">';
 
-    foreach ($extra as $key => $value) {
+            foreach ($extra as $key => $value) {
 
-        $h .= '<input type="hidden"
+                $h .= '<input type="hidden"
                       name="' . e($key) . '"
                       value="' . e($value) . '">';
-    }
+            }
 
-    $h .= '<button type="submit" class="ib d">
+            $h .= '<button type="submit" class="ib d">
                 <i data-lucide="' . e($icon) . '"
                    style="width:16px;height:16px"></i>
            </button>';
 
-    $h .= '</form>';
+            $h .= '</form>';
 
-    return $h;
-}
+            return $h;
+        }

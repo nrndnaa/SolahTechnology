@@ -84,6 +84,6 @@ order_styles();
     </div>
 </section>
 
-<p><a class="btn" href="<?= e(rtrim(BASE, "/") . "/customer-order/admin/index.php") ?>">Back to Customer Orders</a></p>
+<p><a class="btn" href="<?= e(rtrim(BASE, "/") . "/dashboard.php") ?>">Back to Dashboard</a></p>
 
 <?php page_end(); ?>

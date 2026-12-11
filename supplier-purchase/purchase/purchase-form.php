@@ -10,13 +10,14 @@ if (!$u) {
 }
 
 if ($u["role"] !== "admin") {
-    $_SESSION["flash"] = ["Akses dinafikan. Hanya Admin dibenarkan.", true];
+    http_response_code(403);
+    $_SESSION["flash"] = ["Access denied. Only Admin can modify purchase or payment status.", true];
     go("/dashboard.php");
 }
 
 $err = "";
 
-// 3. Ambil Senarai Supplier & Product dari Database untuk Dropdown
+// 3. Ambil Senarai Supplier (Active sahaja) & Product dari Database untuk Dropdown
 try {
     $suppliers = $pdo->query("SELECT supplier_id, supplier_name FROM supplier WHERE supplier_status = 'Active' ORDER BY supplier_name ASC")->fetchAll(PDO::FETCH_ASSOC);
     $products  = $pdo->query("SELECT product_id, product_name, selling_price FROM product WHERE product_status = 'Active' ORDER BY product_name ASC")->fetchAll(PDO::FETCH_ASSOC);
@@ -25,8 +26,18 @@ try {
     $products  = [];
 }
 
-// 4. Proses Simpan Belian (Save Purchase)
+// 4. Proses Simpan Belian (Hanya jalan apabila borang di-submit melalui POST)
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    if (function_exists('check_csrf')) {
+        check_csrf();
+    }
+
+    if (user()["role"] !== "admin" && isset($_POST["payment_status"])) {
+        http_response_code(403);
+        $_SESSION["flash"] = ["Unauthorized: Payment status modification is restricted to Admin.", true];
+        go("/dashboard.php");
+    }
+
     $supplier_id     = (int)($_POST["supplier_id"] ?? 0);
     $purchase_date   = trim($_POST["purchase_date"] ?? "");
     $product_id      = (int)($_POST["product_id"] ?? 0);
@@ -34,6 +45,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $unit_cost       = (float)($_POST["unit_cost"] ?? 0.00);
     $payment_status  = trim($_POST["payment_status"] ?? "Unpaid");
     $purchase_status = trim($_POST["purchase_status"] ?? "Pending");
+
+    if (!in_array($payment_status, ['Unpaid', 'Paid'], true)) {
+        $payment_status = 'Unpaid';
+    }
+    if (!in_array($purchase_status, ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'], true)) {
+        $purchase_status = 'Pending';
+    }
 
     // Pengesahan input
     if ($supplier_id <= 0) {
@@ -52,13 +70,19 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         $delivery_date = ($purchase_status === 'Delivered') ? date('Y-m-d') : null;
 
         try {
-            // Guna Transaction bagi memastikan purchase & purchase_detail kedua-duanya selamat dimasukkan
             $pdo->beginTransaction();
 
-            // 1. Masukkan rekod ke dalam jadual `purchase`
+            // 1. Kunci baris pembekal supaya sesi lain tunggu giliran (serialized)
+            $lock = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+            $lock->execute([$supplier_id]);
+            if (!$lock->fetchColumn()) {
+                throw new Exception("Selected supplier does not exist.");
+            }
+
+            // 2. Masukkan rekod ke dalam jadual `purchase` (termasuk payment_status)
             $stmt_pur = $pdo->prepare("
-                INSERT INTO purchase (admin_id, supplier_id, purchase_date, delivery_date, total_cost, purchase_status)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO purchase (admin_id, supplier_id, purchase_date, delivery_date, total_cost, payment_status, purchase_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             ");
             $stmt_pur->execute([
                 $u["id"],
@@ -66,11 +90,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $purchase_date,
                 $delivery_date,
                 $total_cost,
+                $payment_status,
                 $purchase_status
             ]);
             $purchase_id = $pdo->lastInsertId();
 
-            // 2. Masukkan rekod item ke dalam jadual `purchase_detail`
+            // 3. Masukkan rekod item ke dalam jadual `purchase_detail`
             $stmt_det = $pdo->prepare("
                 INSERT INTO purchase_detail (purchase_id, product_id, quantity, unit_cost, subtotal)
                 VALUES (?, ?, ?, ?, ?)
@@ -83,23 +108,52 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $subtotal
             ]);
 
-            // Sekiranya status 'Delivered', kemas kini inventori masuk secara automatik
+            // Sekiranya status terus 'Delivered', kunci baris inventori, tambah stok & rekod log
             if ($purchase_status === 'Delivered') {
-                $stmt_inv = $pdo->prepare("
-                    UPDATE inventory 
-                    SET available_quantity = available_quantity + ? 
-                    WHERE product_id = ?
+                $lockInv = $pdo->prepare("SELECT stock_id, available_quantity FROM inventory WHERE product_id = ? FOR UPDATE");
+                $lockInv->execute([$product_id]);
+                $invRow = $lockInv->fetch(PDO::FETCH_ASSOC);
+
+                if ($invRow) {
+                    $stockId = (int)$invRow['stock_id'];
+                    $stmt_inv = $pdo->prepare("UPDATE inventory SET available_quantity = available_quantity + ? WHERE stock_id = ?");
+                    $stmt_inv->execute([$quantity, $stockId]);
+                } else {
+                    $stmt_inv = $pdo->prepare("INSERT INTO inventory (product_id, available_quantity) VALUES (?, ?)");
+                    $stmt_inv->execute([$product_id, $quantity]);
+                    $stockId = (int)$pdo->lastInsertId();
+                }
+
+                $poRef = "#PO-" . str_pad($purchase_id, 4, '0', STR_PAD_LEFT);
+                $logAdj = $pdo->prepare("
+                    INSERT INTO stock_adjustment (stock_id, staff_id, adjustment_type, quantity_changed, adjustment_reason)
+                    VALUES (?, ?, 'Increase', ?, ?)
                 ");
-                $stmt_inv->execute([$quantity, $product_id]);
+                $logAdj->execute([$stockId, (int)$u["id"], $quantity, "Purchase Order {$poRef} Delivered"]);
             }
+
+            // 4. Kira semula jumlah PO yang masih 'Unpaid' dan tidak 'Cancelled'
+            $calc = $pdo->prepare("
+                SELECT COALESCE(SUM(total_cost), 0.00)
+                FROM purchase
+                WHERE supplier_id = ? AND payment_status = 'Unpaid' AND purchase_status <> 'Cancelled'
+            ");
+            $calc->execute([$supplier_id]);
+            $newBalance = $calc->fetchColumn();
+
+            // 5. Kemaskini baki sebenar ke dalam table supplier
+            $updSup = $pdo->prepare("UPDATE supplier SET outstanding_balance = ? WHERE supplier_id = ?");
+            $updSup->execute([$newBalance, $supplier_id]);
 
             $pdo->commit();
 
             $_SESSION["flash"] = ["Purchase Order #PO-" . str_pad($purchase_id, 4, '0', STR_PAD_LEFT) . " successfully created.", false];
             go("/supplier-purchase/index.php?tab=purchases");
 
-        } catch (PDOException $e) {
-            $pdo->rollBack();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             $err = "Database error: " . $e->getMessage();
         }
     }
@@ -111,7 +165,6 @@ page_start("SUPPLY CHAIN", "", "");
 
 <!-- CSS Khusus Mengikut Reka Bentuk UI Add Purchase -->
 <style>
-    /* Header Tajuk & Butang Kembali */
     .form-header-wrap {
         display: flex;
         align-items: center;
@@ -151,7 +204,6 @@ page_start("SUPPLY CHAIN", "", "");
         margin: 0;
     }
 
-    /* Kad Borang */
     .form-card {
         background: #ffffff;
         border: 1px solid #e4e4e7;
@@ -160,7 +212,6 @@ page_start("SUPPLY CHAIN", "", "");
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
     }
 
-    /* Grid 2 Ruangan Form */
     .form-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -180,7 +231,6 @@ page_start("SUPPLY CHAIN", "", "");
         color: #3f3f46;
     }
 
-    /* Input, Select & Date Controls */
     .form-control {
         width: 100%;
         padding: 10px 14px;
@@ -212,14 +262,12 @@ page_start("SUPPLY CHAIN", "", "");
         cursor: pointer;
     }
 
-    /* Garisan Divider */
     .form-divider {
         height: 1px;
         background-color: #f4f4f5;
         margin: 28px 0 20px 0;
     }
 
-    /* Butang Tindakan */
     .form-actions {
         display: flex;
         justify-content: flex-end;
@@ -403,12 +451,10 @@ page_start("SUPPLY CHAIN", "", "");
 </div>
 
 <script>
-    // Fungsi ringkas untuk bantu cadangkan kos unit jika produk dipilih
     function autoFillCost(selectEl) {
         const selected = selectEl.options[selectEl.selectedIndex];
         const costInput = document.getElementById('unit_cost');
         if (selected && selected.dataset.price && costInput.value === '') {
-            // Contoh cadangan anggaran kos modal (~75% daripada harga jualan)
             const estimatedCost = (parseFloat(selected.dataset.price) * 0.75).toFixed(2);
             costInput.value = estimatedCost;
         }
@@ -416,6 +462,5 @@ page_start("SUPPLY CHAIN", "", "");
 </script>
 
 <?php 
-// 6. Tutup Layout
 page_end(); 
 ?>

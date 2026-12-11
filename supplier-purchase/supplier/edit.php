@@ -65,15 +65,8 @@ $supplies_map = [
     'Pixel Accessories'         => 'Cables, Chairs, Headphones'
 ];
 
-$balance_map = [
-    'Nexa Distribution Sdn Bhd' => 3240,
-    'Synergy Peripherals'       => 0,
-    'Core Hardware Supply'      => 1580,
-    'Pixel Accessories'         => 0
-];
-
 $cur_supplies = $supplies_map[$sup["supplier_name"]] ?? "Computers, Laptops";
-$cur_balance  = $balance_map[$sup["supplier_name"]] ?? 0;
+$cur_balance = number_format((float)($sup["outstanding_balance"] ?? 0.00), 2, '.', '');
 
 // 6. Mulakan Layout Asas Sistem
 page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purchase records.", "/supplier-purchase/supplier/create.php", "Add Supplier");
@@ -300,7 +293,7 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
                 <?php 
                     $name = $s['supplier_name'];
                     $supplies = $supplies_map[$name] ?? 'General Hardware';
-                    $balance  = $balance_map[$name] ?? $s['total_purchased'];
+                    $balance = (float)($s['outstanding_balance'] ?? 0.00);
                     $isActive = (strtolower($s['supplier_status']) === 'active');
                 ?>
                 <tr>
@@ -392,10 +385,12 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
                 <div class="edit-form-group">
                     <label class="edit-form-label">Outstanding Balance (RM)</label>
                     <input type="number" 
-                           step="0.01" 
-                           name="outstanding_balance" 
-                           class="edit-form-control" 
-                           value="<?= e($cur_balance) ?>">
+                        step="0.01" 
+                        name="outstanding_balance" 
+                        class="edit-form-control" 
+                        style="background-color: #f4f4f5; cursor: not-allowed;"
+                        value="<?= e($cur_balance) ?>"
+                        readonly>
                 </div>
 
                 <!-- Status -->

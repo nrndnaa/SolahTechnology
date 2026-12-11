@@ -28,7 +28,7 @@ page_start("Overview", "Dashboard", "Stock, orders and what needs attention toda
 <?php endforeach; if (!$restock): ?><div class="empty">All items are above reorder level.</div><?php endif; ?></section>
 <section class="panel"><div class="ph">Quick actions</div><div class="qa">
 <?php if ($admin): ?>
-<a class="btn" href="<?= BASE ?>/product/form.php">Add product</a><a class="btn" href="<?= BASE ?>/supplier-purchase/purchase-form.php">Record purchase</a><a class="btn" href="<?= BASE ?>/supplier-purchase/supplier-form.php">Add supplier</a><a class="btn" href="<?= BASE ?>/inventory-stock/admin/form.php">Add stock record</a>
+<a class="btn" href="<?= BASE ?>/product/form.php">Add product</a><a class="btn" href="<?= BASE ?>/supplier-purchase/purchase/purchase-form.php">Record purchase</a><a class="btn" href="<?= BASE ?>/supplier-purchase/supplier/create.php">Add supplier</a><a class="btn" href="<?= BASE ?>/inventory-stock/admin/form.php">Add stock record</a>
 <?php else: ?>
 <a class="btn" href="<?= BASE ?>/customer-order/staff/form.php">Record customer order</a><a class="btn" href="<?= BASE ?>/inventory-stock/staff/index.php">Update stock quantity</a><a class="btn" href="<?= BASE ?>/customer-order/staff/index.php">Review open orders</a>
 <?php endif; ?></div></section></div>

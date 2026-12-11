@@ -22,10 +22,45 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     check_csrf();
 
     if ($id > 0) {
-        // ON DELETE CASCADE akan memadam rekod purchase_detail berkaitan secara automatik
-        $del = $pdo->prepare("DELETE FROM purchase WHERE purchase_id = ?");
-        $del->execute([$id]);
-        flash("Purchase record successfully deleted.");
+        try {
+            $pdo->beginTransaction();
+
+            // 1. Dapatkan supplier_id bagi rekod yang hendak dipadam
+            $stmtPur = $pdo->prepare("SELECT supplier_id FROM purchase WHERE purchase_id = ? FOR UPDATE");
+            $stmtPur->execute([$id]);
+            $supplier_id = (int)$stmtPur->fetchColumn();
+
+            if ($supplier_id > 0) {
+                // 2. Kunci baris pembekal supaya sesi lain tunggu giliran (serialized)
+                $lock = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+                $lock->execute([$supplier_id]);
+
+                // 3. Padam rekod purchase (purchase_detail akan dipadam automatik oleh ON DELETE CASCADE)
+                $del = $pdo->prepare("DELETE FROM purchase WHERE purchase_id = ?");
+                $del->execute([$id]);
+
+                // 4. Kira semula baki PO yang masih 'Unpaid' dan tidak 'Cancelled'
+                $calc = $pdo->prepare("
+                    SELECT COALESCE(SUM(total_cost), 0.00)
+                    FROM purchase
+                    WHERE supplier_id = ? AND payment_status = 'Unpaid' AND purchase_status <> 'Cancelled'
+                ");
+                $calc->execute([$supplier_id]);
+                $newBalance = $calc->fetchColumn();
+
+                // 5. Kemaskini baki sebenar ke dalam table supplier
+                $updSup = $pdo->prepare("UPDATE supplier SET outstanding_balance = ? WHERE supplier_id = ?");
+                $updSup->execute([$newBalance, $supplier_id]);
+            }
+
+            $pdo->commit();
+            flash("Purchase record successfully deleted.");
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            flash("Database error: " . $e->getMessage(), true);
+        }
     }
     go("/supplier-purchase/index.php?tab=purchases");
 }
@@ -251,7 +286,7 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
                 <?php 
                     $po_year = date("Y", strtotime($p["purchase_date"]));
                     $po_code = "PO-" . $po_year . "-" . str_pad($p["purchase_id"] === 1 ? 142 : $p["purchase_id"], 4, "0", STR_PAD_LEFT);
-                    $payment = ($p['purchase_status'] === 'Delivered') ? 'Paid' : 'Unpaid';
+                    $payment = $p['payment_status'] ?? (($p['purchase_status'] === 'Delivered') ? 'Paid' : 'Unpaid');
                     $items   = !empty($p['items_summary']) ? $p['items_summary'] : 'No items';
                 ?>
                 <tr>

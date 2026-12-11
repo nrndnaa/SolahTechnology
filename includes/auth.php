@@ -14,7 +14,11 @@ function user() { return $_SESSION["user"] ?? null; }
 
 function require_role($role) {
     if (!user()) go("/auth/login.php");
-    if (user()["role"] !== $role) go("/dashboard.php");
+    if (user()["role"] !== $role) {
+        http_response_code(403);
+        flash("Access denied. Only Admin can modify purchase or payment status.", true);
+        go("/dashboard.php");
+    }
 }
 function require_login() { if (!user()) go("/auth/login.php"); }
 

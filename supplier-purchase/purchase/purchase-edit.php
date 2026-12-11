@@ -16,59 +16,236 @@ require_role("admin");
 
 $id = isset($_GET["id"]) ? (int)$_GET["id"] : 0;
 $backUrl = rtrim(BASE, "/") . "/supplier-purchase/index.php?tab=purchases";
+$err = "";
 
 // 3. Proses Kemaskini Borang Pembelian (POST)
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     check_csrf();
+
+    if (user()["role"] !== "admin" && isset($_POST["payment_status"])) {
+        http_response_code(403);
+        $_SESSION["flash"] = ["Unauthorized: Payment status modification is restricted to Admin.", true];
+        go("/dashboard.php");
+    }
 
     $supplier_id     = (int)($_POST["supplier_id"] ?? 0);
     $purchase_date   = trim($_POST["purchase_date"] ?? date("Y-m-d"));
     $product_id      = (int)($_POST["product_id"] ?? 0);
     $quantity        = max(1, (int)($_POST["quantity"] ?? 1));
     $unit_cost       = (float)($_POST["unit_cost"] ?? 0.00);
-    $delivery_status = $_POST["delivery_status"] ?? "Processing";
+    $payment_status  = trim($_POST["payment_status"] ?? "Unpaid");
+    $delivery_status = trim($_POST["delivery_status"] ?? "Processing");
+
+    if (!in_array($payment_status, ['Unpaid', 'Paid'], true)) {
+        $payment_status = 'Unpaid';
+    }
+    if (!in_array($delivery_status, ['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'], true)) {
+        $delivery_status = 'Processing';
+    }
 
     $total_cost = $quantity * $unit_cost;
 
     if ($supplier_id <= 0 || $product_id <= 0) {
-        flash("Sila pilih pembekal dan produk yang sah.", true);
+        $err = "Sila pilih pembekal dan produk yang sah.";
     } else {
-        // Kemaskini rekod pembelian utama
-        $stmtUpdatePur = $pdo->prepare("
-            UPDATE purchase 
-            SET supplier_id     = ?, 
-                purchase_date   = ?, 
-                total_cost      = ?, 
-                purchase_status = ? 
-            WHERE purchase_id   = ?
-        ");
-        $stmtUpdatePur->execute([$supplier_id, $purchase_date, $total_cost, $delivery_status, $id]);
+        try {
+            $pdo->beginTransaction();
 
-        // Kemaskini butiran produk yang dibeli
-        $stmtCheckDetail = $pdo->prepare("SELECT purchase_detail_id FROM purchase_detail WHERE purchase_id = ? LIMIT 1");
-        $stmtCheckDetail->execute([$id]);
-        $detailId = $stmtCheckDetail->fetchColumn();
+            // 1. Kunci baris purchase sedia ada & dapatkan status serta tarikh asal
+            $stmtOldPur = $pdo->prepare("
+                SELECT supplier_id, purchase_status, delivery_date
+                FROM purchase
+                WHERE purchase_id = ?
+                FOR UPDATE
+            ");
+            $stmtOldPur->execute([$id]);
+            $oldPur = $stmtOldPur->fetch(PDO::FETCH_ASSOC);
 
-        if ($detailId) {
-            $stmtUpdateDetail = $pdo->prepare("
-                UPDATE purchase_detail 
-                SET product_id = ?, 
-                    quantity   = ?, 
-                    unit_cost  = ?, 
-                    subtotal   = ? 
-                WHERE purchase_detail_id = ?
+            if (!$oldPur) {
+                throw new Exception("Rekod pembelian tidak dijumpai.");
+            }
+
+            $old_supplier_id   = (int)$oldPur["supplier_id"];
+            $old_status        = $oldPur["purchase_status"];
+            $old_delivery_date = $oldPur["delivery_date"];
+
+            // Semak peralihan status (status transition verification)
+            if ($old_status === "Cancelled" && $delivery_status === "Delivered") {
+                throw new Exception("Invalid status transition: Cancelled PO cannot be changed directly to Delivered.");
+            }
+
+            // Kunci & ambil butiran item asal sebelum dikemaskini
+            $stmtOldDet = $pdo->prepare("
+                SELECT purchase_detail_id, product_id, quantity
+                FROM purchase_detail
+                WHERE purchase_id = ?
+                LIMIT 1
+                FOR UPDATE
             ");
-            $stmtUpdateDetail->execute([$product_id, $quantity, $unit_cost, $total_cost, $detailId]);
-        } else {
-            $stmtInsertDetail = $pdo->prepare("
-                INSERT INTO purchase_detail (purchase_id, product_id, quantity, unit_cost, subtotal) 
-                VALUES (?, ?, ?, ?, ?)
+            $stmtOldDet->execute([$id]);
+            $oldDet = $stmtOldDet->fetch(PDO::FETCH_ASSOC);
+
+            $detailId       = $oldDet ? (int)$oldDet["purchase_detail_id"] : 0;
+            $old_product_id = $oldDet ? (int)$oldDet["product_id"] : $product_id;
+            $old_quantity   = $oldDet ? (int)$oldDet["quantity"] : 0;
+
+            // 2. Kunci baris pembekal terlibat (susun ID menaik untuk elak deadlock)
+            $affected_suppliers = array_values(array_unique([$old_supplier_id, $supplier_id]));
+            sort($affected_suppliers);
+
+            $lockSup = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+            foreach ($affected_suppliers as $sid) {
+                $lockSup->execute([$sid]);
+                if ($sid === $supplier_id && !$lockSup->fetchColumn()) {
+                    throw new Exception("Pembekal yang dipilih tidak sah.");
+                }
+            }
+
+            // Tetapkan tarikh penghantaran (delivery_date) mengikut peralihan status
+            $wasDelivered = ($old_status === "Delivered");
+            $isDelivered  = ($delivery_status === "Delivered");
+
+            if (!$wasDelivered && $isDelivered) {
+                $new_delivery_date = $old_delivery_date ?: date("Y-m-d");
+            } elseif ($wasDelivered && !$isDelivered) {
+                $new_delivery_date = null;
+            } else {
+                $new_delivery_date = $old_delivery_date;
+            }
+
+            // 3. Kemaskini rekod pembelian utama
+            $stmtUpdatePur = $pdo->prepare("
+                UPDATE purchase 
+                SET supplier_id     = ?, 
+                    purchase_date   = ?, 
+                    delivery_date   = ?,
+                    total_cost      = ?, 
+                    payment_status  = ?,
+                    purchase_status = ? 
+                WHERE purchase_id   = ?
             ");
-            $stmtInsertDetail->execute([$id, $product_id, $quantity, $unit_cost, $total_cost]);
+            $stmtUpdatePur->execute([
+                $supplier_id,
+                $purchase_date,
+                $new_delivery_date,
+                $total_cost,
+                $payment_status,
+                $delivery_status,
+                $id
+            ]);
+
+            // 4. Kemaskini butiran produk yang dibeli
+            if ($detailId > 0) {
+                $stmtUpdateDetail = $pdo->prepare("
+                    UPDATE purchase_detail 
+                    SET product_id = ?, 
+                        quantity   = ?, 
+                        unit_cost  = ?, 
+                        subtotal   = ? 
+                    WHERE purchase_detail_id = ?
+                ");
+                $stmtUpdateDetail->execute([$product_id, $quantity, $unit_cost, $total_cost, $detailId]);
+            } else {
+                $stmtInsertDetail = $pdo->prepare("
+                    INSERT INTO purchase_detail (purchase_id, product_id, quantity, unit_cost, subtotal) 
+                    VALUES (?, ?, ?, ?, ?)
+                ");
+                $stmtInsertDetail->execute([$id, $product_id, $quantity, $unit_cost, $total_cost]);
+            }
+
+            // 5. Penyegerakan Stok Inventori (Stock Synchronization) secara atomik
+            $poRef = "#PO-" . str_pad($id, 4, "0", STR_PAD_LEFT);
+            $adminId = (int)user()["id"];
+
+            $adjustStock = function (int $prodId, int $delta, string $reason) use ($pdo, $adminId) {
+                if ($delta === 0) return;
+
+                $lockInv = $pdo->prepare("SELECT stock_id, available_quantity FROM inventory WHERE product_id = ? FOR UPDATE");
+                $lockInv->execute([$prodId]);
+                $inv = $lockInv->fetch(PDO::FETCH_ASSOC);
+
+                if (!$inv) {
+                    if ($delta < 0) {
+                        throw new Exception("Inventory record not found for stock reversal.");
+                    }
+                    $insInv = $pdo->prepare("INSERT INTO inventory (product_id, available_quantity) VALUES (?, ?)");
+                    $insInv->execute([$prodId, $delta]);
+                    $stockId = (int)$pdo->lastInsertId();
+                } else {
+                    $stockId = (int)$inv["stock_id"];
+                    $newQty  = (int)$inv["available_quantity"] + $delta;
+                    if ($newQty < 0) {
+                        throw new Exception("Insufficient available stock to reverse this delivered purchase.");
+                    }
+                    $updInv = $pdo->prepare("UPDATE inventory SET available_quantity = ? WHERE stock_id = ?");
+                    $updInv->execute([$newQty, $stockId]);
+                }
+
+                // Log perubahan ke dalam stock_adjustment
+                $logAdj = $pdo->prepare("
+                    INSERT INTO stock_adjustment (stock_id, staff_id, adjustment_type, quantity_changed, adjustment_reason)
+                    VALUES (?, ?, ?, ?, ?)
+                ");
+                $logAdj->execute([
+                    $stockId,
+                    $adminId,
+                    $delta > 0 ? "Increase" : "Decrease",
+                    abs($delta),
+                    $reason
+                ]);
+            };
+
+            if (!$wasDelivered && $isDelivered) {
+                // Processing/Pending/Shipped -> Delivered: Tambah stok masuk
+                $adjustStock($product_id, $quantity, "Purchase Order {$poRef} Delivered");
+            } elseif ($wasDelivered && !$isDelivered) {
+                // Delivered -> Cancelled/Processing: Tolak semula stok yang pernah ditambah
+                if ($old_quantity > 0) {
+                    $adjustStock($old_product_id, -$old_quantity, "Purchase Order {$poRef} reverted from Delivered to {$delivery_status}");
+                }
+            } elseif ($wasDelivered && $isDelivered) {
+                // Kekal Delivered tetapi produk atau kuantiti diubah
+                if ($old_product_id === $product_id) {
+                    $diff = $quantity - $old_quantity;
+                    if ($diff !== 0) {
+                        $adjustStock($product_id, $diff, "Purchase Order {$poRef} quantity adjusted");
+                    }
+                } else {
+                    if ($old_quantity > 0) {
+                        $adjustStock($old_product_id, -$old_quantity, "Purchase Order {$poRef} product changed");
+                    }
+                    $adjustStock($product_id, $quantity, "Purchase Order {$poRef} product changed");
+                }
+            }
+
+            // 6. Kira semula dan kemaskini baki setiap pembekal terlibat
+            $calc = $pdo->prepare("
+                SELECT COALESCE(SUM(total_cost), 0.00)
+                FROM purchase
+                WHERE supplier_id = ? AND payment_status = 'Unpaid' AND purchase_status <> 'Cancelled'
+            ");
+            $updSup = $pdo->prepare("UPDATE supplier SET outstanding_balance = ? WHERE supplier_id = ?");
+
+            foreach ($affected_suppliers as $sid) {
+                $calc->execute([$sid]);
+                $newBalance = $calc->fetchColumn();
+                $updSup->execute([$newBalance, $sid]);
+            }
+
+            $pdo->commit();
+
+            if (!$wasDelivered && $isDelivered) {
+                flash("Purchase Order {$poRef} updated to Delivered and inventory stock (+{$quantity}) synchronized.");
+            } else {
+                flash("Purchase information updated successfully.");
+            }
+            go("/supplier-purchase/index.php?tab=purchases");
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $err = $e->getMessage();
         }
-
-        flash("Purchase information updated successfully.");
-        go("/supplier-purchase/index.php?tab=purchases");
     }
 }
 
@@ -92,11 +269,13 @@ if (!$pur) {
 }
 
 // 5. Senarai Pilihan untuk Dropdown (Suppliers & Products)
-$suppliers_list = $pdo->query("SELECT supplier_id, supplier_name FROM supplier ORDER BY supplier_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+$stmt_sups = $pdo->prepare("SELECT supplier_id, supplier_name FROM supplier WHERE supplier_status = 'Active' OR supplier_id = ? ORDER BY supplier_name ASC");
+$stmt_sups->execute([$pur['supplier_id']]);
+$suppliers_list = $stmt_sups->fetchAll(PDO::FETCH_ASSOC);
 $products_list  = $pdo->query("SELECT product_id, product_name, selling_price FROM product ORDER BY product_name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 // Status pembayaran (lalai 'Unpaid' atau 'Paid')
-$payment_status_val = ($pur["purchase_status"] === "Delivered") ? "Paid" : "Unpaid";
+$payment_status_val = $pur["payment_status"] ?? (($pur["purchase_status"] === "Delivered") ? "Paid" : "Unpaid");
 
 // 6. Ambil Senarai Pembelian untuk Paparan Latar Belakang
 $sql_all = "SELECT 
@@ -369,6 +548,12 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
     <div class="edit-modal-card">
         
         <h2 class="edit-modal-title">Edit Purchase</h2>
+
+        <?php if (!empty($err)): ?>
+            <div style="background:#fef2f2;color:#991b1b;border:1px solid #fecaca;padding:10px 14px;border-radius:10px;font-size:13px;margin-bottom:16px;">
+                <?= e($err) ?>
+            </div>
+        <?php endif; ?>
 
         <form method="POST" action="">
             <?= csrf_field() ?>

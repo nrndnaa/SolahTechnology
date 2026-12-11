@@ -25,6 +25,7 @@ CREATE TABLE supplier (
   supplier_email   VARCHAR(100),
   supplier_address VARCHAR(255),
   supplier_status  ENUM('Active','Inactive') NOT NULL DEFAULT 'Active',
+  outstanding_balance DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   CONSTRAINT fk_supplier_admin FOREIGN KEY (admin_id) REFERENCES `user`(user_id)
 ) ENGINE=InnoDB;
 
@@ -76,9 +77,10 @@ CREATE TABLE purchase (
   purchase_date   DATE NOT NULL,
   delivery_date   DATE NULL,
   total_cost      DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  payment_status  ENUM('Unpaid','Paid') NOT NULL DEFAULT 'Unpaid',
   purchase_status ENUM('Pending','Processing','Shipped','Delivered','Cancelled') NOT NULL DEFAULT 'Pending',
   CONSTRAINT fk_purchase_admin    FOREIGN KEY (admin_id)    REFERENCES `user`(user_id),
-  CONSTRAINT fk_purchase_supplier FOREIGN KEY (supplier_id) REFERENCES supplier(supplier_id)
+  CONSTRAINT fk_purchase_supplier FOREIGN KEY (supplier_id) REFERENCES supplier(supplier_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB;
 
 CREATE TABLE purchase_detail (
@@ -149,7 +151,16 @@ INSERT INTO customer_order (staff_id,customer_name,customer_phone,order_date,tot
 INSERT INTO order_detail (order_id,product_id,quantity,unit_price,subtotal) VALUES
 (1,2,1,2199,2199),(2,5,2,69,138),(3,8,1,1349,1349);
 
-INSERT INTO purchase (admin_id,supplier_id,purchase_date,total_cost,purchase_status) VALUES
-(1,3,'2026-10-09',7380,'Processing'),(1,2,'2026-10-02',2850,'Delivered');
+INSERT INTO purchase (admin_id,supplier_id,purchase_date,total_cost,payment_status,purchase_status) VALUES
+(1,3,'2026-10-09',7380,'Unpaid','Processing'),(1,2,'2026-10-02',2850,'Paid','Delivered');
 INSERT INTO purchase_detail (purchase_id,product_id,quantity,unit_cost,subtotal) VALUES
 (1,7,20,369,7380),(2,4,15,190,2850);
+
+UPDATE supplier s
+SET s.outstanding_balance = (
+    SELECT COALESCE(SUM(p.total_cost), 0.00)
+    FROM purchase p
+    WHERE p.supplier_id = s.supplier_id
+      AND p.payment_status = 'Unpaid'
+      AND p.purchase_status <> 'Cancelled'
+);

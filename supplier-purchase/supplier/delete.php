@@ -14,16 +14,37 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     check_csrf();
 
     if ($id > 0) {
-        // Semak jika pembekal mempunyai rekod belian sedia ada
-        $check = $pdo->prepare("SELECT COUNT(*) FROM purchase WHERE supplier_id = ?");
-        $check->execute([$id]);
-        
-        if ($check->fetchColumn() > 0) {
-            flash("Cannot delete supplier because it has existing purchase records.", true);
-        } else {
-            $del = $pdo->prepare("DELETE FROM supplier WHERE supplier_id = ?");
-            $del->execute([$id]);
-            flash("Supplier successfully deleted.");
+        try {
+            $pdo->beginTransaction();
+
+            // Kunci baris pembekal supaya tiada sesi lain masukkan PO baru serentak semasa semakan
+            $lock = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+            $lock->execute([$id]);
+
+            if ($lock->fetchColumn()) {
+                // Semak jika pembekal mempunyai rekod belian sedia ada
+                $check = $pdo->prepare("SELECT COUNT(*) FROM purchase WHERE supplier_id = ?");
+                $check->execute([$id]);
+
+                if ($check->fetchColumn() > 0) {
+                    // Soft delete: nyahaktifkan pembekal tanpa memadam rekod PO lama
+                    $stmt = $pdo->prepare("UPDATE supplier SET supplier_status = 'Inactive' WHERE supplier_id = ?");
+                    $stmt->execute([$id]);
+                    flash("Supplier has existing purchase records and was deactivated (Inactive) to preserve history.");
+                } else {
+                    // Jika tiada sejarah PO, padam terus
+                    $del = $pdo->prepare("DELETE FROM supplier WHERE supplier_id = ?");
+                    $del->execute([$id]);
+                    flash("Supplier successfully deleted.");
+                }
+            }
+
+            $pdo->commit();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            flash("Database error: " . $e->getMessage(), true);
         }
     }
     go("/supplier-purchase/index.php?tab=suppliers");
@@ -52,13 +73,6 @@ $supplies_map = [
     'Synergy Peripherals'       => 'Printers, Toner, Mouse, Keyboard',
     'Core Hardware Supply'      => 'CPU, RAM, SSD, GPU, Motherboard',
     'Pixel Accessories'         => 'Cables, Chairs, Headphones'
-];
-
-$balance_map = [
-    'Nexa Distribution Sdn Bhd' => 3240,
-    'Synergy Peripherals'       => 0,
-    'Core Hardware Supply'      => 1580,
-    'Pixel Accessories'         => 0
 ];
 
 // 6. Mulakan Layout Asas Sistem
@@ -253,7 +267,7 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
                 <?php 
                     $name = $s['supplier_name'];
                     $supplies = $supplies_map[$name] ?? 'General Hardware';
-                    $balance  = $balance_map[$name] ?? $s['total_purchased'];
+                    $balance = (float)($s['outstanding_balance'] ?? 0.00);
                     $isActive = (strtolower($s['supplier_status']) === 'active');
                 ?>
                 <tr>
@@ -290,7 +304,7 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
         
         <!-- Tajuk & Penerangan -->
         <h2 class="delete-modal-title">Delete Supplier?</h2>
-        <p class="delete-modal-desc">This will permanently remove the record.</p>
+        <p class="delete-modal-desc">Suppliers with existing purchase orders will be marked Inactive to preserve history.</p>
 
         <!-- Borang Pengesahan Padam -->
         <form method="POST" action="">

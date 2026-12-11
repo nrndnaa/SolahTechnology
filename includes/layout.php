@@ -225,6 +225,18 @@ function page_end() {
 
         <script>
             lucide.createIcons();
+
+            // Hilangkan flash banner selepas 5 saat (5000 ms)
+            const flash = document.querySelector(".flash");
+            if (flash) {
+                setTimeout(() => {
+                    flash.style.transition = "opacity 0.5s ease, transform 0.5s ease";
+                    flash.style.opacity = "0";
+                    flash.style.transform = "translateY(-6px)";
+
+                    setTimeout(() => flash.remove(), 500);
+                }, 3000); // <-- Tukar nombor ini jika mahu ubah masa (3000 = 3 saat)
+            }
         </script>
 
     </body>

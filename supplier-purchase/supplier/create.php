@@ -10,7 +10,8 @@ if (!$u) {
 }
 
 if ($u["role"] !== "admin") {
-    $_SESSION["flash"] = ["Akses dinafikan. Hanya Admin dibenarkan.", true];
+    http_response_code(403);
+    $_SESSION["flash"] = ["Access denied. Only Admin can modify supplier or purchase records.", true];
     go("/dashboard.php");
 }
 
@@ -18,6 +19,7 @@ $err = "";
 
 // 3. Proses Borang Tambah Supplier
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    if (function_exists('check_csrf')) check_csrf();
     $supplier_name    = trim($_POST["supplier_name"] ?? "");
     $contact_person   = trim($_POST["contact_person"] ?? "");
     $supplier_phone   = trim($_POST["supplier_phone"] ?? "");
@@ -323,7 +325,9 @@ page_start("SUPPLY CHAIN", "", "");
                     id="outstanding_balance" 
                     name="outstanding_balance" 
                     class="form-control" 
-                    value="<?= e($_POST['outstanding_balance'] ?? '0') ?>"
+                    style="background-color: #f4f4f5; cursor: not-allowed;"
+                    value="0.00"
+                    readonly
                 >
             </div>
 

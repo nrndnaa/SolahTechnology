@@ -37,8 +37,8 @@ if (!$pur) {
 $po_year = date("Y", strtotime($pur["purchase_date"]));
 $po_code = "PO-" . $po_year . "-" . str_pad($pur["purchase_id"] === 1 ? 142 : $pur["purchase_id"], 4, "0", STR_PAD_LEFT);
 
-// Status bayaran (lalai: Unpaid jika belum delivered)
-$payment_status = ($pur["purchase_status"] === "Delivered") ? "Paid" : "Unpaid";
+// Ambil status bayaran sebenar dari database
+$payment_status = $pur["payment_status"] ?? (($pur["purchase_status"] === "Delivered") ? "Paid" : "Unpaid");
 
 // 4. Ambil Senarai Semua Rekod Belian (Untuk Paparan Jadual Latar Belakang)
 $sql_all = "SELECT 
@@ -129,6 +129,28 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
         font-size: 11.5px;
         font-weight: 500;
     }
+
+    .pill-green {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600;
+        background-color: #edfcf2; color: #16a34a;
+    }
+    .pill-green .dot { width: 6px; height: 6px; border-radius: 50%; background-color: #16a34a; }
+
+    .pill-blue {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600;
+        background-color: #eff6ff; color: #2563eb;
+    }
+    .pill-blue .dot { width: 6px; height: 6px; border-radius: 50%; background-color: #2563eb; }
+
+    .pill-red {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600;
+        background-color: #fef2f2; color: #dc2626;
+    }
+
+    .pill-red .dot { width: 6px; height: 6px; border-radius: 50%; background-color: #dc2626; }
     .badge-dot { width: 5px; height: 5px; border-radius: 50%; }
     .badge-delivered { background-color: #edfcf2; color: #16a34a; }
     .badge-delivered .badge-dot { background-color: #16a34a; }
@@ -410,13 +432,18 @@ page_start("SUPPLY CHAIN", "Suppliers & Purchases", "Manage suppliers and purcha
             </div>
         </div>
 
-        <!-- Status Pills (Unpaid & Processing) -->
+        <!-- Status Pills -->
+        <?php
+            $payPillClass = (strtolower($payment_status) === 'paid') ? 'pill-green' : 'pill-amber';
+            $delivLower   = strtolower($pur["purchase_status"]);
+            $delivPillClass = ($delivLower === 'delivered') ? 'pill-green' : (($delivLower === 'cancelled') ? 'pill-red' : 'pill-blue');
+        ?>
         <div class="pur-pills-wrap">
-            <span class="pill-amber">
+            <span class="<?= $payPillClass ?>">
                 <span class="dot"></span>
                 <span><?= e($payment_status) ?></span>
             </span>
-            <span class="pill-amber">
+            <span class="<?= $delivPillClass ?>">
                 <span class="dot"></span>
                 <span><?= e($pur["purchase_status"]) ?></span>
             </span>

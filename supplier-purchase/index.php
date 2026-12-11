@@ -3,10 +3,15 @@
 require_once __DIR__ . "/../includes/auth.php";
 require_once __DIR__ . "/../includes/layout.php";
 
-// 1. Kawalan Keselamatan: Pastikan pengguna sudah login
+// Kawalan Keselamatan: Pastikan pengguna sudah login & berjawatan Admin
 $u = user();
 if (!$u) {
     go("/auth/login.php");
+}
+if ($u["role"] !== "admin") {
+    http_response_code(403);
+    $_SESSION["flash"] = ["Access denied. Only Admin can modify purchase or payment status.", true];
+    go("/dashboard.php");
 }
 
 // 2. Hanya Admin dibenarkan masuk ke modul Supplier & Purchases
@@ -16,8 +21,10 @@ if ($u["role"] !== "admin") {
 }
 
 // Tab yang dipilih: 'suppliers' atau 'purchases'
-$tab = $_GET['tab'] ?? 'suppliers';
+$tab    = $_GET['tab'] ?? 'suppliers';
 $search = trim($_GET['q'] ?? '');
+$status = trim($_GET['status'] ?? '');
+$payment = trim($_GET['payment'] ?? '');
 
 // 3. Proses Delete Supplier atau Purchase Record (fallback jika ada submit POST)
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["action"])) {
@@ -25,47 +32,128 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["action"])) {
     $del_id = (int)($_POST["id"] ?? 0);
 
     if ($_POST["action"] === "delete_supplier" && $del_id > 0) {
-        $check = $pdo->prepare("SELECT COUNT(*) FROM purchase WHERE supplier_id = ?");
-        $check->execute([$del_id]);
-        if ($check->fetchColumn() > 0) {
-            $_SESSION["flash"] = ["Cannot delete supplier because it has existing purchase records.", true];
-        } else {
-            $del = $pdo->prepare("DELETE FROM supplier WHERE supplier_id = ?");
-            $del->execute([$del_id]);
-            $_SESSION["flash"] = ["Supplier successfully deleted.", false];
+        try {
+            $pdo->beginTransaction();
+
+            $lock = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+            $lock->execute([$del_id]);
+
+            if ($lock->fetchColumn()) {
+                $check = $pdo->prepare("SELECT COUNT(*) FROM purchase WHERE supplier_id = ?");
+                $check->execute([$del_id]);
+
+                if ($check->fetchColumn() > 0) {
+                    $stmt = $pdo->prepare("UPDATE supplier SET supplier_status = 'Inactive' WHERE supplier_id = ?");
+                    $stmt->execute([$del_id]);
+                    $_SESSION["flash"] = ["Supplier has existing purchase records and was deactivated (Inactive) to preserve history.", false];
+                } else {
+                    $del = $pdo->prepare("DELETE FROM supplier WHERE supplier_id = ?");
+                    $del->execute([$del_id]);
+                    $_SESSION["flash"] = ["Supplier successfully deleted.", false];
+                }
+            }
+
+            $pdo->commit();
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $_SESSION["flash"] = ["Database error: " . $e->getMessage(), true];
         }
         go(parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH) . "?tab=suppliers");
     }
 
     if ($_POST["action"] === "delete_purchase" && $del_id > 0) {
-        $del = $pdo->prepare("DELETE FROM purchase WHERE purchase_id = ?");
-        $del->execute([$del_id]);
-        $_SESSION["flash"] = ["Purchase record successfully deleted.", false];
+        try {
+            $pdo->beginTransaction();
+
+            $stmtPur = $pdo->prepare("SELECT supplier_id FROM purchase WHERE purchase_id = ? FOR UPDATE");
+            $stmtPur->execute([$del_id]);
+            $supplier_id = (int)$stmtPur->fetchColumn();
+
+            if ($supplier_id > 0) {
+                $lock = $pdo->prepare("SELECT supplier_id FROM supplier WHERE supplier_id = ? FOR UPDATE");
+                $lock->execute([$supplier_id]);
+
+                $del = $pdo->prepare("DELETE FROM purchase WHERE purchase_id = ?");
+                $del->execute([$del_id]);
+
+                $calc = $pdo->prepare("
+                    SELECT COALESCE(SUM(total_cost), 0.00)
+                    FROM purchase
+                    WHERE supplier_id = ? AND payment_status = 'Unpaid' AND purchase_status <> 'Cancelled'
+                ");
+                $calc->execute([$supplier_id]);
+                $newBalance = $calc->fetchColumn();
+
+                $updSup = $pdo->prepare("UPDATE supplier SET outstanding_balance = ? WHERE supplier_id = ?");
+                $updSup->execute([$newBalance, $supplier_id]);
+            }
+
+            $pdo->commit();
+            $_SESSION["flash"] = ["Purchase record successfully deleted.", false];
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $_SESSION["flash"] = ["Database error: " . $e->getMessage(), true];
+        }
         go(parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH) . "?tab=purchases");
     }
 }
 
-// 4. Ambil Data dari Database mengikut Tab
+// 4. Ambil Data dari Database mengikut Tab & Filter
 
 // --- DATA SUPPLIER ---
+$supp_where  = [];
+$supp_params = [];
+
+if ($tab === 'suppliers') {
+    if ($search !== '') {
+        $supp_where[] = "(s.supplier_name LIKE ? OR s.contact_person LIKE ? OR s.supplier_email LIKE ? OR s.supplier_phone LIKE ? OR s.supplier_address LIKE ?)";
+        $like = "%$search%";
+        array_push($supp_params, $like, $like, $like, $like, $like);
+    }
+    if ($status !== '') {
+        $supp_where[] = "LOWER(s.supplier_status) = LOWER(?)";
+        $supp_params[] = $status;
+    }
+}
+
 $sql_supp = "SELECT s.*, COALESCE(SUM(p.total_cost), 0.00) AS total_purchased 
              FROM supplier s
              LEFT JOIN purchase p ON s.supplier_id = p.supplier_id";
 
-if ($search !== '' && $tab === 'suppliers') {
-    $sql_supp .= " WHERE s.supplier_name LIKE :q OR s.contact_person LIKE :q OR s.supplier_email LIKE :q";
+if (!empty($supp_where)) {
+    $sql_supp .= " WHERE " . implode(" AND ", $supp_where);
 }
 $sql_supp .= " GROUP BY s.supplier_id ORDER BY s.supplier_id ASC";
 
 $stmt_supp = $pdo->prepare($sql_supp);
-if ($search !== '' && $tab === 'suppliers') {
-    $stmt_supp->execute([':q' => "%$search%"]);
-} else {
-    $stmt_supp->execute();
-}
+$stmt_supp->execute($supp_params);
 $suppliers = $stmt_supp->fetchAll(PDO::FETCH_ASSOC);
 
 // --- DATA PURCHASE RECORDS ---
+$pur_where  = [];
+$pur_params = [];
+
+if ($tab === 'purchases') {
+    if ($search !== '') {
+        $pur_where[] = "(s.supplier_name LIKE ? OR p.purchase_id LIKE ? OR CONCAT('#PO-', LPAD(p.purchase_id, 4, '0')) LIKE ? OR EXISTS (SELECT 1 FROM purchase_detail pd2 JOIN product pr2 ON pd2.product_id = pr2.product_id WHERE pd2.purchase_id = p.purchase_id AND pr2.product_name LIKE ?))";
+        $like = "%$search%";
+        array_push($pur_params, $like, $like, $like, $like);
+    }
+    if ($status !== '') {
+        $pur_where[] = "LOWER(p.purchase_status) = LOWER(?)";
+        $pur_params[] = $status;
+    }
+
+    if ($payment !== '') {
+        $pur_where[] = "LOWER(p.payment_status) = LOWER(?)";
+        $pur_params[] = $payment;
+    }
+}
+
 $sql_pur = "SELECT 
                 p.*, 
                 s.supplier_name, 
@@ -77,17 +165,13 @@ $sql_pur = "SELECT
             LEFT JOIN purchase_detail pd ON p.purchase_id = pd.purchase_id
             LEFT JOIN product pr ON pd.product_id = pr.product_id";
 
-if ($search !== '' && $tab === 'purchases') {
-    $sql_pur .= " WHERE s.supplier_name LIKE :q OR p.purchase_id LIKE :q OR pr.product_name LIKE :q";
+if (!empty($pur_where)) {
+    $sql_pur .= " WHERE " . implode(" AND ", $pur_where);
 }
 $sql_pur .= " GROUP BY p.purchase_id ORDER BY p.purchase_date DESC, p.purchase_id DESC";
 
 $stmt_pur = $pdo->prepare($sql_pur);
-if ($search !== '' && $tab === 'purchases') {
-    $stmt_pur->execute([':q' => "%$search%"]);
-} else {
-    $stmt_pur->execute();
-}
+$stmt_pur->execute($pur_params);
 $purchases = $stmt_pur->fetchAll(PDO::FETCH_ASSOC);
 
 // Data mapping static pembekal untuk mockup UI
@@ -96,13 +180,6 @@ $supplies_map = [
     'Synergy Peripherals'       => 'Printers, Toner, Mouse, Keyboard',
     'Core Hardware Supply'      => 'CPU, RAM, SSD, GPU, Motherboard',
     'Pixel Accessories'         => 'Cables, Chairs, Headphones'
-];
-
-$balance_map = [
-    'Nexa Distribution Sdn Bhd' => 3240.00,
-    'Synergy Peripherals'       => 0.00,
-    'Core Hardware Supply'      => 1580.00,
-    'Pixel Accessories'         => 0.00
 ];
 
 // Konfigurasi butang Add berdasarkan tab aktif
@@ -125,7 +202,7 @@ page_start(
         display: flex;
         gap: 28px;
         border-bottom: 1px solid #e4e4e7;
-        margin-bottom: 24px;
+        margin-bottom: 20px;
     }
     .tab-link {
         text-decoration: none;
@@ -146,6 +223,119 @@ page_start(
         right: 0;
         height: 2px;
         background-color: #d8a838;
+    }
+
+    /* Search & Filter Bar */
+    .filter-bar {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 10px;
+        margin-bottom: 18px;
+    }
+    .filter-bar .search-input-wrap {
+        position: relative;
+        flex: 0 1 340px;
+        width: 100%;
+        min-width: 180px;
+    }
+    .filter-bar .search-input-wrap svg,
+    .filter-bar .search-input-wrap i {
+        position: absolute;
+        left: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 15px;
+        height: 15px;
+        color: #71717a;
+        pointer-events: none;
+    }
+    .filter-bar .search-input {
+        width: 100% !important;
+        height: 38px;
+        padding: 0 12px 0 36px;
+        margin: 0;
+        border: 1px solid #e4e4e7;
+        border-radius: 8px;
+        font-size: 13px;
+        color: #09090b;
+        background: #ffffff;
+        outline: none;
+        box-sizing: border-box;
+        transition: border-color 0.15s;
+    }
+    .filter-bar .search-input:focus {
+        border-color: #d8a838;
+    }
+    .filter-bar .filter-select {
+        width: auto !important;
+        min-width: 145px;
+        flex: 0 0 auto;
+        height: 38px;
+        padding: 0 12px;
+        margin: 0;
+        border: 1px solid #e4e4e7;
+        border-radius: 8px;
+        font-size: 13px;
+        color: #27272a;
+        background: #ffffff;
+        outline: none;
+        cursor: pointer;
+        box-sizing: border-box;
+    }
+    .filter-bar .filter-select:focus {
+        border-color: #d8a838;
+    }
+    .filter-bar .btn-filter {
+        width: auto !important;
+        flex: 0 0 auto;
+        height: 38px;
+        padding: 0 18px;
+        margin: 0;
+        background: #18181b;
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s;
+    }
+    .filter-bar .btn-filter:hover {
+        background: #27272a;
+    }
+    .filter-bar .btn-reset {
+        width: auto !important;
+        flex: 0 0 auto;
+        height: 38px;
+        padding: 0 14px;
+        margin: 0;
+        display: inline-flex;
+        align-items: center;
+        background: #f4f4f5;
+        color: #52525b;
+        border: 1px solid #e4e4e7;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 500;
+        text-decoration: none;
+        white-space: nowrap;
+        box-sizing: border-box;
+        transition: background 0.15s;
+    }
+    .filter-bar .btn-reset:hover {
+        background: #e4e4e7;
+    }
+
+    @media (max-width: 640px) {
+        .filter-bar {
+            flex-wrap: wrap;
+        }
+        .filter-bar .search-input-wrap {
+            flex: 1 1 100%;
+        }
     }
 
     /* Table Card & General Table Styling */
@@ -221,6 +411,24 @@ page_start(
     .badge-inactive .badge-dot, .badge-cancelled .badge-dot {
         background-color: #dc2626;
     }
+
+    /* Hijau: Paid */
+    .badge-paid {
+        background-color: #edfcf2;
+        color: #16a34a;
+    }
+    .badge-paid .badge-dot {
+        background-color: #16a34a;
+    }
+    /* Amber / Kuning: Unpaid */
+    .badge-unpaid {
+        background-color: #fef3c7;
+        color: #b45309;
+    }
+    .badge-unpaid .badge-dot {
+        background-color: #b45309;
+    }
+
     /* Biru: Processing / Shipped / Pending */
     .badge-processing, .badge-shipped, .badge-pending {
         background-color: #eff6ff;
@@ -243,6 +451,48 @@ page_start(
     <a href="?tab=suppliers" class="tab-link <?= $tab === 'suppliers' ? 'active' : '' ?>">Suppliers</a>
     <a href="?tab=purchases" class="tab-link <?= $tab === 'purchases' ? 'active' : '' ?>">Purchase Records</a>
 </div>
+
+<!-- Search & Filter Bar -->
+<form method="GET" class="filter-bar">
+    <input type="hidden" name="tab" value="<?= e($tab) ?>">
+
+    <div class="search-input-wrap">
+        <i data-lucide="search"></i>
+        <input type="text"
+               name="q"
+               class="search-input"
+               value="<?= e($search) ?>"
+               placeholder="<?= $tab === 'suppliers' ? 'Search supplier, contact, email, phone...' : 'Search PO number, supplier, product...' ?>">
+    </div>
+
+    <select name="status" class="filter-select" onchange="this.form.submit()">
+        <option value="">All Status</option>
+        <?php if ($tab === 'suppliers'): ?>
+            <option value="Active" <?= strcasecmp($status, 'Active') === 0 ? 'selected' : '' ?>>Active</option>
+            <option value="Inactive" <?= strcasecmp($status, 'Inactive') === 0 ? 'selected' : '' ?>>Inactive</option>
+        <?php else: ?>
+            <option value="Pending" <?= strcasecmp($status, 'Pending') === 0 ? 'selected' : '' ?>>Pending</option>
+            <option value="Processing" <?= strcasecmp($status, 'Processing') === 0 ? 'selected' : '' ?>>Processing</option>
+            <option value="Shipped" <?= strcasecmp($status, 'Shipped') === 0 ? 'selected' : '' ?>>Shipped</option>
+            <option value="Delivered" <?= strcasecmp($status, 'Delivered') === 0 ? 'selected' : '' ?>>Delivered</option>
+            <option value="Cancelled" <?= strcasecmp($status, 'Cancelled') === 0 ? 'selected' : '' ?>>Cancelled</option>
+        <?php endif; ?>
+    </select>
+
+    <?php if ($tab === 'purchases'): ?>
+        <select name="payment" class="filter-select" onchange="this.form.submit()">
+            <option value="">All Payment</option>
+            <option value="Paid" <?= strcasecmp($payment, 'Paid') === 0 ? 'selected' : '' ?>>Paid</option>
+            <option value="Unpaid" <?= strcasecmp($payment, 'Unpaid') === 0 ? 'selected' : '' ?>>Unpaid</option>
+        </select>
+    <?php endif; ?>
+
+    <button type="submit" class="btn-filter">Search</button>
+
+    <?php if ($search !== '' || $status !== '' || ($tab === 'purchases' && $payment !== '')): ?>
+        <a href="?tab=<?= e($tab) ?>" class="btn-reset">Reset</a>
+    <?php endif; ?>
+</form>
 
 <!-- KANDUNGAN TAB 1: SUPPLIERS -->
 <?php if ($tab === 'suppliers'): ?>
@@ -270,7 +520,7 @@ page_start(
                             <?php 
                                 $name = $s['supplier_name'];
                                 $supplies = $supplies_map[$name] ?? 'General Hardware';
-                                $balance  = $balance_map[$name] ?? $s['total_purchased'];
+                                $balance  = (float)($s['outstanding_balance'] ?? 0.00);
                                 $isActive = (strtolower($s['supplier_status']) === 'active');
                             ?>
                             <tr>
@@ -331,14 +581,15 @@ page_start(
                         <th>ORDER / DELIVERY DATE</th>
                         <th>ITEMS PURCHASED</th>
                         <th>TOTAL COST</th>
-                        <th>STATUS</th>
+                        <th>PAYMENT</th>
+                        <th>DELIVERY</th>
                         <th style="text-align: right;">ACTIONS</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if (empty($purchases)): ?>
                         <tr>
-                            <td colspan="7" style="text-align: center; color: #888; padding: 24px;">No purchase records found.</td>
+                            <td colspan="8" style="text-align: center; color: #888; padding: 24px;">No purchase records found.</td>
                         </tr>
                     <?php else: ?>
                         <?php foreach ($purchases as $p): ?>
@@ -380,7 +631,19 @@ page_start(
                                     RM <?= number_format($p['total_cost'], 2) ?>
                                 </td>
 
-                                <!-- Status Badge -->
+                                <!-- Payment Status Badge -->
+                                <td>
+                                    <?php 
+                                        $payStatus = $p['payment_status'] ?? 'Unpaid';
+                                        $isPaid = (strtolower($payStatus) === 'paid'); 
+                                    ?>
+                                    <span class="badge <?= $isPaid ? 'badge-paid' : 'badge-unpaid' ?>">
+                                        <span class="badge-dot"></span>
+                                        <?= e($payStatus) ?>
+                                    </span>
+                                </td>
+
+                                <!-- Delivery Status Badge -->
                                 <td>
                                     <span class="badge <?= $statusClass ?>">
                                         <span class="badge-dot"></span>

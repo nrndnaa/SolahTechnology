@@ -1,12 +1,17 @@
 <?php
 require_once __DIR__ . "/../../includes/auth.php";
+require_once __DIR__ . "/../order_rules.php";
 require_once __DIR__ . "/../../includes/layout.php";
 
 // Only admin can access
-require_role("admin");
+order_require_role("admin");
 
 // Get search keyword
-$q = trim($_GET["q"] ?? "");
+$q = trim((string)($_GET["q"] ?? ""));
+$statusFilter = in_array($_GET["status"] ?? "", ORDER_STATUS, true) ? $_GET["status"] : "";
+
+// QAS-3: "ORD-007" or "7" both find order 7
+$idQ = preg_replace('/^ORD-?0*/i', '', $q);
 
 // Retrieve customer orders and purchased products
 $stmt = $pdo->prepare("
@@ -18,15 +23,14 @@ $stmt = $pdo->prepare("
         co.total_amount,
         co.payment_status,
         co.order_status,
-        GROUP_CONCAT(
-            CONCAT(p.product_name, ' x', od.quantity)
-            SEPARATOR ', '
-        ) AS items
+        " . sql_items_list($pdo) . " AS items
     FROM customer_order co
     LEFT JOIN order_detail od ON co.order_id = od.order_id
     LEFT JOIN product p ON od.product_id = p.product_id
-    WHERE co.customer_name LIKE ?
+    WHERE (co.customer_name LIKE ?
        OR CAST(co.order_id AS CHAR) LIKE ?
+       OR co.customer_phone LIKE ?)
+      AND (? = '' OR co.order_status = ?)
     GROUP BY
         co.order_id,
         co.customer_name,
@@ -38,7 +42,7 @@ $stmt = $pdo->prepare("
     ORDER BY co.order_id DESC
 ");
 
-$stmt->execute(["%$q%", "%$q%"]);
+$stmt->execute(["%$q%", "%$idQ%", "%$q%", $statusFilter, $statusFilter]);
 $orders = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Summary cards
@@ -60,8 +64,11 @@ foreach ($orders as $order) {
 page_start(
     "Order fulfilment",
     "Customer Orders",
-    "Track customer purchases, payments and deliveries."
+    "Track customer purchases, payments and deliveries.",
+    "/customer-order/admin/order_check.php",
+    "Check Order Records"
 );
+order_styles();
 ?>
 
 <!-- Summary Cards -->
@@ -109,14 +116,26 @@ page_start(
             <input
                 type="text"
                 name="q"
-                placeholder="Search order ID or customer..."
+                placeholder="Search order ID, customer or phone..."
                 value="<?= e($q) ?>"
+                aria-label="Search orders"
                 style="width:260px"
             >
+
+            <select name="status" aria-label="Filter by status">
+                <option value="">All statuses</option>
+                <?php foreach (ORDER_STATUS as $s): ?>
+                    <option <?= $statusFilter === $s ? "selected" : "" ?>><?= e($s) ?></option>
+                <?php endforeach; ?>
+            </select>
 
             <button class="btn" type="submit">
                 Search
             </button>
+
+            <?php if ($q !== "" || $statusFilter !== ""): ?>
+                <a class="btn" href="<?= e(rtrim(BASE, "/") . "/customer-order/admin/index.php") ?>">Clear</a>
+            <?php endif; ?>
 
         </form>
 
@@ -153,7 +172,8 @@ page_start(
 
                         <td>
                             <b><?= e($order["customer_name"]) ?></b>
-                            <small><?= e($order["customer_phone"] ?? "") ?></small>
+                            <!-- Phone partly hidden in the list -->
+                            <small><?= e(mask_phone($order["customer_phone"] ?? "")) ?></small>
                         </td>
 
                         <td>
@@ -185,14 +205,25 @@ page_start(
                                     "eye"
                                 ) ?>
 
-                                <!-- Edit Order -->
-                                <?= ib(
-                                    "/customer-order/admin/edit_order.php?id=" . $order["order_id"],
-                                    "pencil"
-                                ) ?>
+                                <!-- Edit Order (closed orders cannot be edited) -->
+                                <?php if (!in_array($order["order_status"], ORDER_LOCKED, true)): ?>
+                                    <?= ib(
+                                        "/customer-order/admin/edit_order.php?id=" . $order["order_id"],
+                                        "pencil"
+                                    ) ?>
+                                <?php endif; ?>
+
+                                <!-- Delete Order (Pending / Cancelled only) -->
+                                <?php if (in_array($order["order_status"], ORDER_DELETABLE, true)): ?>
+                                    <?= ib(
+                                        "/customer-order/admin/delete_order.php?id=" . $order["order_id"],
+                                        "trash-2",
+                                        "d"
+                                    ) ?>
+                                <?php endif; ?>
 
                                 <!-- Cancel Order -->
-                                <?php if (!in_array($order["order_status"], ["Cancelled", "Delivered"], true)): ?>
+                                <?php if (in_array("Cancelled", ORDER_FLOW[$order["order_status"]] ?? [], true)): ?>
 
                                     <form
                                         method="POST"

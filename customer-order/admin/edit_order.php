@@ -1,14 +1,19 @@
 <?php
 require_once __DIR__ . "/../../includes/auth.php";
+require_once __DIR__ . "/../order_rules.php";
 require_once __DIR__ . "/../../includes/layout.php";
+/** @var PDO $pdo */
 
-require_role("admin");
+// QAS-2: only admin can access this page
+order_require_role("admin");
+
+$listUrl = "/customer-order/admin/index.php";
 
 $orderId = filter_input(INPUT_GET, "id", FILTER_VALIDATE_INT);
 
 if (!$orderId || $orderId < 1) {
     flash("Invalid order ID.", true);
-    go("/customer-order/admin/index.php");
+    go($listUrl);
 }
 
 $stmt = $pdo->prepare("
@@ -22,28 +27,37 @@ $order = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$order) {
     flash("Customer order not found.", true);
-    go("/customer-order/admin/index.php");
+    go($listUrl);
 }
 
-$stmt = $pdo->prepare("
-    SELECT product_id, quantity
-    FROM order_detail
-    WHERE order_id = ?
-    ORDER BY order_detail_id
-");
+// R2 / R3: Delivered and Cancelled orders are closed
+if (in_array($order["order_status"], ORDER_LOCKED, true)) {
+    flash("A " . $order["order_status"] . " order can no longer be edited.", true);
+    go($listUrl);
+}
 
-$stmt->execute([$orderId]);
-$orderItems = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// R1: products and quantities can only be changed while the order is Pending
+$itemsLocked = !in_array($order["order_status"], ORDER_ITEMS_EDITABLE, true);
+
+$orderItems = order_items_of($pdo, $orderId);
+
+// Quantity already held by this order counts as available stock when editing (R4)
+$reserved = [];
+foreach ($orderItems as $item) {
+    $reserved[(int)$item["product_id"]] = (int)$item["quantity"];
+}
 
 $stmt = $pdo->query("
     SELECT
-        product_id,
-        product_name,
-        sku,
-        selling_price,
-        product_status
-    FROM product
-    ORDER BY product_name ASC
+        p.product_id,
+        p.product_name,
+        p.sku,
+        p.selling_price,
+        p.product_status,
+        COALESCE(i.available_quantity, 0) AS available
+    FROM product p
+    LEFT JOIN inventory i ON i.product_id = p.product_id
+    ORDER BY p.product_name ASC
 ");
 
 $products = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -51,11 +65,13 @@ $products = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $productData = [];
 
 foreach ($products as $product) {
+    $pid = (int)$product["product_id"];
     $productData[] = [
-        "id" => (int)$product["product_id"],
+        "id" => $pid,
         "name" => $product["product_name"],
         "price" => (float)$product["selling_price"],
-        "status" => $product["product_status"]
+        "status" => $product["product_status"],
+        "stock" => (int)$product["available"] + ($reserved[$pid] ?? 0)
     ];
 }
 
@@ -65,263 +81,95 @@ $orderDate = $order["order_date"];
 $paymentStatus = $order["payment_status"];
 $orderStatus = $order["order_status"];
 
+// R2: only the current status and the allowed next statuses can be chosen
+$statusChoices = allowed_statuses($order["order_status"]);
+
 $selectedProducts = [];
 
 foreach ($orderItems as $item) {
     $selectedProducts[] = [
         "product_id" => (int)$item["product_id"],
-        "quantity" => (int)$item["quantity"]
+        "quantity" => (int)$item["quantity"],
+        "error" => ""
     ];
 }
 
 if (!$selectedProducts) {
-    $selectedProducts[] = [
-        "product_id" => "",
-        "quantity" => 1
-    ];
+    $selectedProducts[] = ["product_id" => "", "quantity" => 1, "error" => ""];
 }
 
 $errors = [];
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    check_csrf();
+    order_check_csrf();
 
-    $customerName = trim($_POST["customer_name"] ?? "");
-    $customerPhone = trim($_POST["customer_phone"] ?? "");
-    $orderDate = trim($_POST["order_date"] ?? "");
-    $paymentStatus = $_POST["payment_status"] ?? "";
-    $orderStatus = $_POST["order_status"] ?? "";
+    $customerName = trim(preg_replace('/\s+/u', ' ', (string)($_POST["customer_name"] ?? "")));
+    $customerPhone = trim((string)($_POST["customer_phone"] ?? ""));
+    $orderDate = trim((string)($_POST["order_date"] ?? ""));
+    $paymentStatus = (string)($_POST["payment_status"] ?? "");
+    $orderStatus = (string)($_POST["order_status"] ?? "");
 
-    $productIds = $_POST["product_id"] ?? [];
-    $quantities = $_POST["quantity"] ?? [];
+    // R1: customer details
+    $errors = validate_order_header($customerName, $customerPhone, $orderDate, $paymentStatus);
 
-    $selectedProducts = [];
-    $validItems = [];
-
-    if ($customerName === "") {
-        $errors[] = "Customer name is required.";
+    // R2: status change must follow the allowed flow
+    if (!in_array($orderStatus, $statusChoices, true)) {
+        $errors["order_status"] = "Status cannot change from " . $order["order_status"] . " to " . $orderStatus . ".";
     }
 
-    if (strlen($customerName) > 100) {
-        $errors[] = "Customer name must not exceed 100 characters.";
-    }
+    // R1 + R4: products are only read from the form while the order is Pending
+    $validItems = null;
+    if (!$itemsLocked) {
+        $productIds = $_POST["product_id"] ?? [];
+        $quantities = $_POST["quantity"] ?? [];
 
-    if (strlen($customerPhone) > 20) {
-        $errors[] = "Contact number must not exceed 20 characters.";
-    }
-
-    $date = DateTime::createFromFormat("!Y-m-d", $orderDate);
-
-    if (!$date || $date->format("Y-m-d") !== $orderDate) {
-        $errors[] = "Please enter a valid order date.";
-    }
-
-    if (!in_array($paymentStatus, ["Unpaid", "Paid"], true)) {
-        $errors[] = "Invalid payment status.";
-    }
-
-    if (!in_array($orderStatus, ORDER_STATUS, true)) {
-        $errors[] = "Invalid fulfilment status.";
-    }
-
-    if (
-        !is_array($productIds) ||
-        !is_array($quantities) ||
-        count($productIds) === 0 ||
-        count($productIds) !== count($quantities) ||
-        count($productIds) > 100
-    ) {
-        $errors[] = "Please provide between 1 and 100 valid product rows.";
-    } else {
-        $seenProducts = [];
-
-        foreach ($productIds as $index => $productId) {
-            $quantity = $quantities[$index] ?? "";
-
-            $selectedProducts[] = [
-                "product_id" => $productId,
-                "quantity" => $quantity
-            ];
-
-            $validProductId = filter_var(
-                $productId,
-                FILTER_VALIDATE_INT
-            );
-
-            $validQuantity = filter_var(
-                $quantity,
-                FILTER_VALIDATE_INT
-            );
-
-            if (!$validProductId || $validProductId < 1) {
-                $errors[] = "Please select a product for every row.";
-                continue;
+        $selectedProducts = [];
+        if (is_array($productIds) && is_array($quantities)) {
+            foreach (array_values($productIds) as $i => $pid) {
+                $selectedProducts[] = [
+                    "product_id" => (string)$pid,
+                    "quantity" => (string)(array_values($quantities)[$i] ?? ""),
+                    "error" => ""
+                ];
             }
-
-            if (!$validQuantity || $validQuantity < 1) {
-                $errors[] = "Product quantity must be at least 1.";
-                continue;
-            }
-
-            if ($validQuantity > 100000) {
-                $errors[] = "Product quantity is too large.";
-                continue;
-            }
-
-            if (isset($seenProducts[$validProductId])) {
-                $errors[] = "The same product cannot be selected twice.";
-                continue;
-            }
-
-            $seenProducts[$validProductId] = true;
-
-            $validItems[] = [
-                "product_id" => $validProductId,
-                "quantity" => $validQuantity
-            ];
         }
-    }
 
-    if (!$validItems) {
-        $errors[] = "At least one product is required.";
+        [$validItems, $itemErrors] = validate_order_items(
+            $pdo,
+            $productIds,
+            $quantities,
+            $reserved,
+            array_keys($reserved)
+        );
+        $errors += $itemErrors;
+
+        foreach ($selectedProducts as $i => $row) {
+            $selectedProducts[$i]["error"] = $errors["row.$i"] ?? "";
+        }
     }
 
     if (!$errors) {
         try {
-            $pdo->beginTransaction();
+            order_update($pdo, $orderId, $order["order_status"], [
+                "customer_name" => $customerName,
+                "customer_phone" => $customerPhone,
+                "order_date" => $orderDate,
+                "payment_status" => $paymentStatus,
+                "order_status" => $orderStatus
+            ], $validItems, user()["id"]);
 
-            $lockStmt = $pdo->prepare("
-                SELECT order_id
-                FROM customer_order
-                WHERE order_id = ?
-                FOR UPDATE
-            ");
-
-            $lockStmt->execute([$orderId]);
-
-            if (!$lockStmt->fetchColumn()) {
-                throw new RuntimeException("Order not found.");
+            $msg = "Customer order " . order_code($orderId) . " updated successfully.";
+            if ($orderStatus !== $order["order_status"]) {
+                $msg .= " Status: " . $order["order_status"] . " → " . $orderStatus . ".";
             }
+            flash($msg);
+            go("/customer-order/admin/view_order.php?id=" . $orderId);
 
-            $productStmt = $pdo->prepare("
-                SELECT
-                    product_id,
-                    selling_price,
-                    product_status
-                FROM product
-                WHERE product_id = ?
-            ");
-
-            $existingProductIds = array_map(
-                "intval",
-                array_column($orderItems, "product_id")
-            );
-
-            $calculatedItems = [];
-            $totalCents = 0;
-
-            foreach ($validItems as $item) {
-                $productStmt->execute([$item["product_id"]]);
-                $product = $productStmt->fetch(PDO::FETCH_ASSOC);
-
-                if (!$product) {
-                    throw new RuntimeException("Selected product not found.");
-                }
-
-                $isExisting = in_array(
-                    $item["product_id"],
-                    $existingProductIds,
-                    true
-                );
-
-                if ($product["product_status"] !== "Active" && !$isExisting) {
-                    throw new RuntimeException("Selected product is inactive.");
-                }
-
-                $unitCents = (int)round(
-                    (float)$product["selling_price"] * 100
-                );
-
-                $subtotalCents = $unitCents * $item["quantity"];
-                $totalCents += $subtotalCents;
-
-                $calculatedItems[] = [
-                    "product_id" => $item["product_id"],
-                    "quantity" => $item["quantity"],
-                    "unit_price" => number_format($unitCents / 100, 2, ".", ""),
-                    "subtotal" => number_format($subtotalCents / 100, 2, ".", "")
-                ];
-            }
-
-            $totalAmount = number_format(
-                $totalCents / 100,
-                2,
-                ".",
-                ""
-            );
-
-            $updateStmt = $pdo->prepare("
-                UPDATE customer_order
-                SET
-                    customer_name = ?,
-                    customer_phone = ?,
-                    order_date = ?,
-                    total_amount = ?,
-                    payment_status = ?,
-                    order_status = ?
-                WHERE order_id = ?
-            ");
-
-            $updateStmt->execute([
-                $customerName,
-                $customerPhone !== "" ? $customerPhone : null,
-                $orderDate,
-                $totalAmount,
-                $paymentStatus,
-                $orderStatus,
-                $orderId
-            ]);
-
-            $deleteStmt = $pdo->prepare("
-                DELETE FROM order_detail
-                WHERE order_id = ?
-            ");
-
-            $deleteStmt->execute([$orderId]);
-
-            $insertStmt = $pdo->prepare("
-                INSERT INTO order_detail (
-                    order_id,
-                    product_id,
-                    quantity,
-                    unit_price,
-                    subtotal
-                )
-                VALUES (?, ?, ?, ?, ?)
-            ");
-
-            foreach ($calculatedItems as $item) {
-                $insertStmt->execute([
-                    $orderId,
-                    $item["product_id"],
-                    $item["quantity"],
-                    $item["unit_price"],
-                    $item["subtotal"]
-                ]);
-            }
-
-            $pdo->commit();
-
-            flash("Customer order updated successfully.");
-            go("/customer-order/admin/index.php");
-
+        } catch (OrderRuleException $e) {
+            $errors["form"] = $e->getMessage();
         } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-
             error_log($e->getMessage());
-            $errors[] = "Unable to update the order. Please try again.";
+            $errors["form"] = "Unable to update the order. Please try again.";
         }
     }
 }
@@ -338,6 +186,7 @@ page_start(
     "Edit Customer Order",
     "Update customer information, products and order status."
 );
+order_styles();
 ?>
 
 <style>
@@ -555,7 +404,8 @@ page_start(
     </div>
 
     <?php if ($errors): ?>
-        <div class="order-error">
+        <div class="order-error" role="alert">
+            <p><b>Please fix the <?= count($errors) ?> problem(s) marked below.</b></p>
             <?php foreach ($errors as $error): ?>
                 <p><?= e($error) ?></p>
             <?php endforeach; ?>
@@ -571,48 +421,62 @@ page_start(
         <div class="order-grid">
 
             <div class="order-field">
-                <label>Customer Name *</label>
+                <label for="customer_name">Customer Name *</label>
                 <input
                     type="text"
+                    id="customer_name"
                     name="customer_name"
                     value="<?= e($customerName) ?>"
                     maxlength="100"
                     required
+                    <?= !empty($errors["customer_name"]) ? 'class="has-err" aria-invalid="true"' : '' ?>
                 >
+                <?= field_err($errors, "customer_name") ?>
             </div>
 
             <div class="order-field">
-                <label>Contact Number</label>
+                <label for="customer_phone">Contact Number *</label>
                 <input
-                    type="text"
+                    type="tel"
+                    id="customer_phone"
                     name="customer_phone"
                     value="<?= e($customerPhone) ?>"
+                    placeholder="e.g. 012-3456789"
                     maxlength="20"
+                    required
+                    <?= !empty($errors["customer_phone"]) ? 'class="has-err" aria-invalid="true"' : '' ?>
                 >
+                <?= field_err($errors, "customer_phone") ?>
             </div>
 
             <div class="order-field">
-                <label>Order Date *</label>
+                <label for="order_date">Order Date *</label>
                 <input
                     type="date"
+                    id="order_date"
                     name="order_date"
                     value="<?= e($orderDate) ?>"
+                    max="<?= e(date("Y-m-d")) ?>"
                     required
+                    <?= !empty($errors["order_date"]) ? 'class="has-err" aria-invalid="true"' : '' ?>
                 >
+                <?= field_err($errors, "order_date") ?>
             </div>
 
             <div class="order-field">
-                <label>Payment Status</label>
-                <select name="payment_status" required>
+                <label for="payment_status">Payment Status</label>
+                <select id="payment_status" name="payment_status" required>
                     <?= options(["Unpaid", "Paid"], $paymentStatus) ?>
                 </select>
             </div>
 
             <div class="order-field">
-                <label>Fulfilment Status</label>
-                <select name="order_status" required>
-                    <?= options(ORDER_STATUS, $orderStatus) ?>
+                <label for="order_status">Fulfilment Status</label>
+                <select id="order_status" name="order_status" required>
+                    <?= options($statusChoices, $orderStatus) ?>
                 </select>
+                <small class="order-hint" style="margin:0">Only the next allowed status can be chosen.</small>
+                <?= field_err($errors, "order_status") ?>
             </div>
 
         </div>
@@ -620,8 +484,12 @@ page_start(
         <h3 class="order-section-title">Purchased Products</h3>
 
         <p class="order-hint">
-            Edit the selected products or quantities. You can also add or remove products.
-            The total amount will be calculated automatically.
+            <?php if ($itemsLocked): ?>
+                <b>This order is <?= e($order["order_status"]) ?>.</b> Products and quantities cannot be changed after the order is processed.
+            <?php else: ?>
+                Edit the selected products or quantities. You can also add or remove products.
+                The total amount will be calculated automatically.
+            <?php endif; ?>
         </p>
 
         <div class="order-products">
@@ -639,6 +507,7 @@ page_start(
                 <tbody id="productRows"></tbody>
             </table>
         </div>
+        <?= field_err($errors, "items") ?>
 
         <div class="order-add-btn">
             <button
@@ -691,6 +560,9 @@ const initialRows = <?= json_encode(
     JSON_HEX_QUOT
 ) ?>;
 
+// R1: products are read-only once the order is processed
+const itemsLocked = <?= $itemsLocked ? "true" : "false" ?>;
+
 const originalProductIds = new Set(
     <?= json_encode(
         array_map("intval", array_column($orderItems, "product_id"))
@@ -710,7 +582,7 @@ function getProduct(productId) {
     );
 }
 
-function addProductRow(selectedId = "", selectedQty = 1) {
+function addProductRow(selectedId = "", selectedQty = 1, rowError = "") {
     const tbody = document.getElementById("productRows");
     const row = document.createElement("tr");
 
@@ -735,7 +607,11 @@ function addProductRow(selectedId = "", selectedQty = 1) {
 
         const option = document.createElement("option");
         option.value = product.id;
-        option.textContent = product.name;
+        // R4: show the stock; out-of-stock products cannot be chosen
+        option.textContent = product.name + (product.stock > 0
+            ? " (" + product.stock + " in stock)"
+            : " (out of stock)");
+        option.disabled = product.stock <= 0 && String(product.id) !== String(selectedId);
 
         if (product.status !== "Active") {
             option.textContent += " (Inactive)";
@@ -756,12 +632,28 @@ function addProductRow(selectedId = "", selectedQty = 1) {
     quantity.type = "number";
     quantity.name = "quantity[]";
     quantity.min = "1";
-    quantity.max = "100000";
+    quantity.max = "<?= ORDER_MAX_QTY ?>";
     quantity.step = "1";
     quantity.value = selectedQty;
     quantity.required = true;
 
     quantityCell.appendChild(quantity);
+
+    // QAS-3: error message beside the row that has the problem
+    if (rowError) {
+        const err = document.createElement("small");
+        err.className = "field-err";
+        err.setAttribute("role", "alert");
+        err.textContent = rowError;
+        productCell.appendChild(err);
+        select.classList.add("has-err");
+        quantity.classList.add("has-err");
+    }
+
+    if (itemsLocked) {
+        select.disabled = true;
+        quantity.disabled = true;
+    }
 
     const priceCell = document.createElement("td");
     priceCell.textContent = "RM 0.00";
@@ -775,6 +667,10 @@ function addProductRow(selectedId = "", selectedQty = 1) {
     removeButton.type = "button";
     removeButton.className = "order-remove";
     removeButton.textContent = "Remove";
+
+    if (itemsLocked) {
+        removeButton.style.display = "none";
+    }
 
     removeButton.addEventListener("click", function () {
         row.remove();
@@ -804,6 +700,9 @@ function addProductRow(selectedId = "", selectedQty = 1) {
         const subtotal = unitPrice * (
             Number.isInteger(qty) && qty > 0 ? qty : 0
         );
+
+        // R4: quantity limited to the available stock
+        quantity.max = product ? String(Math.min(product.stock, <?= ORDER_MAX_QTY ?>)) : "<?= ORDER_MAX_QTY ?>";
 
         priceCell.textContent = formatRM(unitPrice);
         subtotalCell.textContent = formatRM(subtotal);
@@ -845,6 +744,10 @@ function calculateTotal() {
     document.getElementById("grandTotal").textContent = formatRM(total);
 }
 
+if (itemsLocked) {
+    document.getElementById("addProductButton").style.display = "none";
+}
+
 document.getElementById("addProductButton").addEventListener(
     "click",
     function () {
@@ -879,7 +782,7 @@ document.getElementById("orderForm").addEventListener(
 );
 
 initialRows.forEach(item => {
-    addProductRow(item.product_id, item.quantity);
+    addProductRow(item.product_id, item.quantity, item.error || "");
 });
 
 if (!initialRows.length) {

@@ -71,13 +71,6 @@ page_start(
 order_styles();
 ?>
 
-<!-- CF-3: admin resets a forgotten staff password -->
-<p style="margin:0 0 14px">
-    <a class="btn" href="<?= e(rtrim(BASE, "/") . "/auth/reset_password.php") ?>">
-        <i data-lucide="key-round" style="width:16px;height:16px"></i> Reset Staff Password
-    </a>
-</p>
-
 <!-- Summary Cards -->
 <div class="cards">
 

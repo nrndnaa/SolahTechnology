@@ -6,7 +6,11 @@ $admin = user()["role"] === "admin";
 
 $inv = $pdo->query("SELECT available_quantity a, reorder_level r FROM inventory")->fetchAll();
 $low = $out = $units = 0;
-foreach ($inv as $i) { $units += $i["a"]; if ($i["a"] == 0) $out++; elseif ($i["a"] <= $i["r"]) $low++; }
+foreach ($inv as $i) {
+  $units += $i["a"];
+  if ($i["a"] == 0) $out++;
+  elseif ($i["a"] <= $i["r"]) $low++;
+}
 $open   = (int)$pdo->query("SELECT COUNT(*) FROM customer_order WHERE order_status NOT IN ('Delivered','Cancelled')")->fetchColumn();
 $unpaid = (int)$pdo->query("SELECT COUNT(*) FROM customer_order WHERE payment_status='Unpaid' AND order_status<>'Cancelled'")->fetchColumn();
 $rev    = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM customer_order WHERE payment_status='Paid' AND order_status<>'Cancelled'")->fetchColumn();
@@ -22,16 +26,41 @@ $recent  = $pdo->query("SELECT o.*, GROUP_CONCAT(CONCAT(p.product_name,' × ',d.
 
 page_start("Overview", "Dashboard", "Stock, orders and what needs attention today.");
 ?>
-<div class="cards"><?php foreach ($cards as $c): ?><div class="card"><div><small><?= e($c[0]) ?></small><strong><?= e($c[1]) ?></strong><?php if ($c[2]): ?><em><?= e($c[2]) ?></em><?php endif; ?></div><div class="ci"><i data-lucide="<?= $c[3] ?>" style="width:19px;height:19px"></i></div></div><?php endforeach; ?></div>
-<div class="two"><section class="panel"><div class="ph">Needs restocking</div>
-<?php foreach ($restock as $r): ?><div class="row"><div><p><b><?= e($r["product_name"]) ?></b></p><small><?= e($r["sku"]) ?> · <?= $r["a"] ?> left, reorder at <?= $r["r"] ?></small></div><?= badge(stock_status($r["a"], $r["r"])) ?></div>
-<?php endforeach; if (!$restock): ?><div class="empty">All items are above reorder level.</div><?php endif; ?></section>
-<section class="panel"><div class="ph">Quick actions</div><div class="qa">
-<?php if ($admin): ?>
-<a class="btn" href="<?= BASE ?>/product/form.php">Add product</a><a class="btn" href="<?= BASE ?>/supplier-purchase/purchase-form.php">Record purchase</a><a class="btn" href="<?= BASE ?>/supplier-purchase/supplier-form.php">Add supplier</a><a class="btn" href="<?= BASE ?>/inventory-stock/admin/form.php">Add stock record</a>
-<?php else: ?>
-<a class="btn" href="<?= BASE ?>/customer-order/staff/form.php">Record customer order</a><a class="btn" href="<?= BASE ?>/inventory-stock/staff/index.php">Update stock quantity</a><a class="btn" href="<?= BASE ?>/customer-order/staff/index.php">Review open orders</a>
-<?php endif; ?></div></section></div>
-<section class="panel"><div class="ph">Recent orders</div>
-<?php foreach ($recent as $o): ?><div class="row"><div><p><b>ORD-<?= $o["order_id"] ?> · <?= e($o["customer_name"]) ?></b></p><small><?= e($o["items"]) ?> · <?= rm($o["total_amount"]) ?></small></div><div style="display:flex;gap:6px"><?= badge($o["payment_status"]) ?><?= badge($o["order_status"]) ?></div></div><?php endforeach; ?></section>
+<div class="cards"><?php foreach ($cards as $c): ?><div class="card">
+      <div><small><?= e($c[0]) ?></small><strong><?= e($c[1]) ?></strong><?php if ($c[2]): ?><em><?= e($c[2]) ?></em><?php endif; ?></div>
+      <div class="ci"><i data-lucide="<?= $c[3] ?>" style="width:19px;height:19px"></i></div>
+    </div><?php endforeach; ?></div>
+<div class="two">
+  <section class="panel">
+    <div class="ph">Needs restocking</div>
+    <?php foreach ($restock as $r): ?><div class="row">
+        <div>
+          <p><b><?= e($r["product_name"]) ?></b></p><small><?= e($r["sku"]) ?> · <?= $r["a"] ?> left, reorder at <?= $r["r"] ?></small>
+        </div><?= badge(stock_status($r["a"], $r["r"])) ?>
+      </div>
+    <?php endforeach;
+    if (!$restock): ?><div class="empty">All items are above reorder level.</div><?php endif; ?>
+  </section>
+  <section class="panel">
+    <div class="ph">Quick actions</div>
+    <div class="qa">
+      <?php if ($admin): ?>
+        <a class="btn" href="<?= BASE ?>/auth/reset_password.php">Reset staff password</a>
+        <a class="btn" href="<?= BASE ?>/product/form.php">Add product</a><a class="btn" href="<?= BASE ?>/supplier-purchase/purchase-form.php">Record purchase</a><a class="btn" href="<?= BASE ?>/supplier-purchase/supplier-form.php">Add supplier</a><a class="btn" href="<?= BASE ?>/inventory-stock/admin/form.php">Add stock record</a>
+      <?php else: ?>
+        <a class="btn" href="<?= BASE ?>/customer-order/staff/form.php">Record customer order</a><a class="btn" href="<?= BASE ?>/inventory-stock/staff/index.php">Update stock quantity</a><a class="btn" href="<?= BASE ?>/customer-order/staff/index.php">Review open orders</a>
+
+      <?php endif; ?>
+    </div>
+  </section>
+</div>
+<section class="panel">
+  <div class="ph">Recent orders</div>
+  <?php foreach ($recent as $o): ?><div class="row">
+      <div>
+        <p><b>ORD-<?= $o["order_id"] ?> · <?= e($o["customer_name"]) ?></b></p><small><?= e($o["items"]) ?> · <?= rm($o["total_amount"]) ?></small>
+      </div>
+      <div style="display:flex;gap:6px"><?= badge($o["payment_status"]) ?><?= badge($o["order_status"]) ?></div>
+    </div><?php endforeach; ?>
+</section>
 <?php page_end();

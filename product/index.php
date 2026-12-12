@@ -2,6 +2,8 @@
 require_once __DIR__ . "/../includes/auth.php";
 require_once __DIR__ . "/../includes/layout.php";
 
+/** @var PDO $pdo  (created inside includes/auth.php) */
+
 // 1. SEMAK LOGIN (Semua role boleh masuk page ini)
 require_login();
 $admin = user()["role"] === "admin"; // Set variable untuk semak sama ada Admin atau Staff
@@ -24,11 +26,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["action"]) && $_POST["
 }
 
 // 3. LOGIK CARIAN & FILTER
-$search = $_GET['search'] ?? '';
-$filter_category = $_GET['category'] ?? '';
+$search = trim($_GET['search'] ?? '');
 $filter_status = $_GET['status'] ?? '';
-
-$categories = $pdo->query("SELECT DISTINCT category FROM product")->fetchAll(PDO::FETCH_COLUMN);
 
 $sql = "SELECT p.*, i.available_quantity, i.reorder_level, s.supplier_name 
         FROM product p 
@@ -37,15 +36,16 @@ $sql = "SELECT p.*, i.available_quantity, i.reorder_level, s.supplier_name
 $conditions = [];
 $params = [];
 
-if ($search) {
-    $conditions[] = "(p.product_name LIKE :search OR p.sku LIKE :search OR s.supplier_name LIKE :search)";
-    $params[':search'] = '%' . $search . '%';
+if ($search !== '') {
+    // Setiap placeholder mesti unik (PDO tak benarkan nama yang sama diulang)
+    $conditions[] = "(p.product_name LIKE :s1 OR p.sku LIKE :s2 OR p.category LIKE :s3 OR s.supplier_name LIKE :s4)";
+    $like = '%' . $search . '%';
+    $params[':s1'] = $like;
+    $params[':s2'] = $like;
+    $params[':s3'] = $like;
+    $params[':s4'] = $like;
 }
-if ($filter_category) {
-    $conditions[] = "p.category = :category";
-    $params[':category'] = $filter_category;
-}
-if ($filter_status) {
+if ($filter_status !== '') {
     $conditions[] = "p.product_status = :status";
     $params[':status'] = $filter_status;
 }
@@ -92,23 +92,24 @@ page_start("Catalogue Operations", "Product Management", "Manage your computer a
 <!-- JADUAL PRODUK -->
 <div class="panel">
     <div class="ph">
-        <form method="GET" action="<?= BASE ?>product/index.php" class="filters" style="display:flex; gap:8px;">
-            <input type="text" name="search" placeholder="Search products..." value="<?= e($search) ?>" style="width:200px;">
+        <form method="GET" action="" class="filters"
+            style="display:flex; gap:10px; align-items:center; flex:0 0 auto;">
+            <input type="text" name="search"
+                placeholder="Search product, SKU, category, supplier..."
+                value="<?= e($search) ?>"
+                style="width:290px; padding:11px 14px; border:1px solid #d9dde3; border-radius:12px; font-size:14px; background:#fff;">
 
-            <select name="category" onchange="this.form.submit()">
-                <option value="">All categories</option>
-                <?php foreach ($categories as $cat): ?>
-                    <option value="<?= e($cat) ?>" <?= $filter_category == $cat ? 'selected' : '' ?>>
-                        <?= e($cat) ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-
-            <select name="status" onchange="this.form.submit()">
+            <select name="status" onchange="this.form.submit()"
+                style="width:150px; padding:11px 14px; border:1px solid #d9dde3; border-radius:12px; font-size:14px; font-weight:700; background:#fff;">
                 <option value="">All statuses</option>
-                <option value="Active" <?= $filter_status == 'Active' ? 'selected' : '' ?>>Active</option>
-                <option value="Inactive" <?= $filter_status == 'Inactive' ? 'selected' : '' ?>>Inactive</option>
+                <option value="Active" <?= $filter_status === 'Active' ? 'selected' : '' ?>>Active</option>
+                <option value="Inactive" <?= $filter_status === 'Inactive' ? 'selected' : '' ?>>Inactive</option>
             </select>
+
+            <button type="submit"
+                style="padding:11px 20px; border:1px solid #d9dde3; border-radius:12px; background:#f1f2f5; font-size:14px; font-weight:700; cursor:pointer;">
+                Search
+            </button>
         </form>
         <span><?= count($products) ?> products</span>
     </div>
@@ -146,7 +147,8 @@ page_start("Catalogue Operations", "Product Management", "Manage your computer a
                             <td>
                                 <div class="acts">
                                     <!-- Butang View (Admin & Staff boleh guna) -->
-                                    <button class="ib" onclick='openViewModal(<?= json_encode($p) ?>)'>
+                                    <!-- JSON_HEX_* escapes quotes so names like "Men's Mouse" don't break the onclick attribute -->
+                                    <button class="ib" onclick='openViewModal(<?= json_encode($p, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG) ?>)'>
                                         <i data-lucide="eye" style="width:16px;height:16px"></i>
                                     </button>
 

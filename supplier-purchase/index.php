@@ -3,6 +3,8 @@
 require_once __DIR__ . "/../includes/auth.php";
 require_once __DIR__ . "/../includes/layout.php";
 
+/** @var PDO $pdo */
+
 // Kawalan Keselamatan: Pastikan pengguna sudah login & berjawatan Admin
 $u = user();
 if (!$u) {
@@ -14,16 +16,10 @@ if ($u["role"] !== "admin") {
     go("/dashboard.php");
 }
 
-// 2. Hanya Admin dibenarkan masuk ke modul Supplier & Purchases
-if ($u["role"] !== "admin") {
-    $_SESSION["flash"] = ["Akses dinafikan. Hanya Admin dibenarkan.", true];
-    go("/dashboard.php");
-}
-
 // Tab yang dipilih: 'suppliers' atau 'purchases'
-$tab    = $_GET['tab'] ?? 'suppliers';
-$search = trim($_GET['q'] ?? '');
-$status = trim($_GET['status'] ?? '');
+$tab     = $_GET['tab'] ?? 'suppliers';
+$search  = trim($_GET['q'] ?? '');
+$status  = trim($_GET['status'] ?? '');
 $payment = trim($_GET['payment'] ?? '');
 
 // 3. Proses Delete Supplier atau Purchase Record (fallback jika ada submit POST)
@@ -174,24 +170,16 @@ $stmt_pur = $pdo->prepare($sql_pur);
 $stmt_pur->execute($pur_params);
 $purchases = $stmt_pur->fetchAll(PDO::FETCH_ASSOC);
 
-// Data mapping static pembekal untuk mockup UI
-$supplies_map = [
-    'Nexa Distribution Sdn Bhd' => 'Computers, Laptops',
-    'Synergy Peripherals'       => 'Printers, Toner, Mouse, Keyboard',
-    'Core Hardware Supply'      => 'CPU, RAM, SSD, GPU, Motherboard',
-    'Pixel Accessories'         => 'Cables, Chairs, Headphones'
-];
-
 // Konfigurasi butang Add berdasarkan tab aktif
 $addUrl   = ($tab === 'suppliers') ? "/supplier-purchase/supplier/create.php" : "/supplier-purchase/purchase/purchase-form.php";
 $addLabel = ($tab === 'suppliers') ? "Add Supplier" : "Record Purchase";
 
 // 5. Muat Sidebar & Header daripada fungsi page_start() layout
 page_start(
-    "SUPPLY CHAIN", 
-    "Suppliers & Purchases", 
-    "Manage suppliers and purchase records.", 
-    $addUrl, 
+    "SUPPLY CHAIN",
+    "Suppliers & Purchases",
+    "Manage suppliers and purchase records.",
+    $addUrl,
     $addLabel
 );
 ?>
@@ -204,6 +192,7 @@ page_start(
         border-bottom: 1px solid #e4e4e7;
         margin-bottom: 20px;
     }
+
     .tab-link {
         text-decoration: none;
         color: #71717a;
@@ -212,9 +201,11 @@ page_start(
         padding-bottom: 12px;
         position: relative;
     }
+
     .tab-link.active {
         color: #b78a23;
     }
+
     .tab-link.active::after {
         content: '';
         position: absolute;
@@ -225,136 +216,127 @@ page_start(
         background-color: #d8a838;
     }
 
-    /* Search & Filter Bar */
+    /* Search & Filter Bar (di dalam table card, atas jadual) */
     .filter-bar {
         display: flex;
         flex-direction: row;
         align-items: center;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         gap: 10px;
-        margin-bottom: 18px;
-    }
-    .filter-bar .search-input-wrap {
-        position: relative;
-        flex: 0 1 340px;
-        width: 100%;
-        min-width: 180px;
-    }
-    .filter-bar .search-input-wrap svg,
-    .filter-bar .search-input-wrap i {
-        position: absolute;
-        left: 12px;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 15px;
-        height: 15px;
-        color: #71717a;
-        pointer-events: none;
-    }
-    .filter-bar .search-input {
-        width: 100% !important;
-        height: 38px;
-        padding: 0 12px 0 36px;
+        padding: 16px 18px;
         margin: 0;
-        border: 1px solid #e4e4e7;
-        border-radius: 8px;
-        font-size: 13px;
+        background: #ffffff;
+        border-bottom: 1px solid #e4e4e7;
+    }
+
+    .filter-bar .search-input {
+        width: 290px !important;
+        max-width: 100%;
+        flex: 0 0 auto;
+        height: 42px;
+        padding: 0 14px;
+        margin: 0;
+        border: 1px solid #d9dde3;
+        border-radius: 12px;
+        font-size: 14px;
         color: #09090b;
         background: #ffffff;
         outline: none;
         box-sizing: border-box;
         transition: border-color 0.15s;
     }
+
     .filter-bar .search-input:focus {
         border-color: #d8a838;
     }
+
     .filter-bar .filter-select {
         width: auto !important;
-        min-width: 145px;
+        min-width: 150px;
         flex: 0 0 auto;
-        height: 38px;
-        padding: 0 12px;
+        height: 42px;
+        padding: 0 14px;
         margin: 0;
-        border: 1px solid #e4e4e7;
-        border-radius: 8px;
-        font-size: 13px;
-        color: #27272a;
+        border: 1px solid #d9dde3;
+        border-radius: 12px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #09090b;
         background: #ffffff;
         outline: none;
         cursor: pointer;
         box-sizing: border-box;
     }
+
     .filter-bar .filter-select:focus {
         border-color: #d8a838;
     }
+
     .filter-bar .btn-filter {
         width: auto !important;
         flex: 0 0 auto;
-        height: 38px;
-        padding: 0 18px;
+        height: 42px;
+        padding: 0 20px;
         margin: 0;
-        background: #18181b;
-        color: #ffffff;
-        border: none;
-        border-radius: 8px;
-        font-size: 13px;
-        font-weight: 600;
+        background: #f1f2f5;
+        color: #09090b;
+        border: 1px solid #d9dde3;
+        border-radius: 12px;
+        font-size: 14px;
+        font-weight: 700;
         cursor: pointer;
         white-space: nowrap;
         transition: background 0.15s;
     }
+
     .filter-bar .btn-filter:hover {
-        background: #27272a;
+        background: #e4e5e9;
     }
+
     .filter-bar .btn-reset {
         width: auto !important;
         flex: 0 0 auto;
-        height: 38px;
-        padding: 0 14px;
+        height: 42px;
+        padding: 0 16px;
         margin: 0;
         display: inline-flex;
         align-items: center;
-        background: #f4f4f5;
+        background: #ffffff;
         color: #52525b;
-        border: 1px solid #e4e4e7;
-        border-radius: 8px;
-        font-size: 13px;
-        font-weight: 500;
+        border: 1px solid #d9dde3;
+        border-radius: 12px;
+        font-size: 14px;
+        font-weight: 600;
         text-decoration: none;
         white-space: nowrap;
         box-sizing: border-box;
         transition: background 0.15s;
     }
-    .filter-bar .btn-reset:hover {
-        background: #e4e4e7;
-    }
 
-    @media (max-width: 640px) {
-        .filter-bar {
-            flex-wrap: wrap;
-        }
-        .filter-bar .search-input-wrap {
-            flex: 1 1 100%;
-        }
+    .filter-bar .btn-reset:hover {
+        background: #f4f4f5;
     }
 
     /* Table Card & General Table Styling */
     .table-card {
         background: #ffffff;
         border: 1px solid #e4e4e7;
-        border-radius: 8px;
+        border-radius: 12px;
         overflow: hidden;
     }
+
     .table-responsive {
         width: 100%;
         overflow-x: auto;
     }
+
     .custom-table {
         width: 100%;
         border-collapse: collapse;
         text-align: left;
         font-size: 12.5px;
     }
+
     .custom-table th {
         background-color: #f4f4f5;
         color: #09090b;
@@ -364,21 +346,35 @@ page_start(
         padding: 12px 20px;
         border-bottom: 1px solid #e4e4e7;
     }
+
     .custom-table td {
         padding: 14px 20px;
         border-bottom: 1px solid #f4f4f5;
         vertical-align: middle;
         color: #27272a;
     }
+
     .custom-table tbody tr:hover {
         background-color: #fafafa;
     }
 
     /* Typography Helpers */
-    .font-bold { font-weight: 600; }
-    .text-dark { color: #09090b; }
-    .text-muted { color: #71717a; }
-    .text-sm { font-size: 11.5px; margin-top: 2px; }
+    .font-bold {
+        font-weight: 600;
+    }
+
+    .text-dark {
+        color: #09090b;
+    }
+
+    .text-muted {
+        color: #71717a;
+    }
+
+    .text-sm {
+        font-size: 11.5px;
+        margin-top: 2px;
+    }
 
     /* Badges Status mengikut tema SolahTech */
     .badge {
@@ -390,25 +386,34 @@ page_start(
         font-size: 11.5px;
         font-weight: 500;
     }
+
     .badge-dot {
         width: 5px;
         height: 5px;
         border-radius: 50%;
     }
+
     /* Hijau: Active / Delivered */
-    .badge-active, .badge-delivered {
+    .badge-active,
+    .badge-delivered {
         background-color: #edfcf2;
         color: #16a34a;
     }
-    .badge-active .badge-dot, .badge-delivered .badge-dot {
+
+    .badge-active .badge-dot,
+    .badge-delivered .badge-dot {
         background-color: #16a34a;
     }
+
     /* Merah: Inactive / Cancelled */
-    .badge-inactive, .badge-cancelled {
+    .badge-inactive,
+    .badge-cancelled {
         background-color: #fef2f2;
         color: #dc2626;
     }
-    .badge-inactive .badge-dot, .badge-cancelled .badge-dot {
+
+    .badge-inactive .badge-dot,
+    .badge-cancelled .badge-dot {
         background-color: #dc2626;
     }
 
@@ -417,24 +422,32 @@ page_start(
         background-color: #edfcf2;
         color: #16a34a;
     }
+
     .badge-paid .badge-dot {
         background-color: #16a34a;
     }
+
     /* Amber / Kuning: Unpaid */
     .badge-unpaid {
         background-color: #fef3c7;
         color: #b45309;
     }
+
     .badge-unpaid .badge-dot {
         background-color: #b45309;
     }
 
     /* Biru: Processing / Shipped / Pending */
-    .badge-processing, .badge-shipped, .badge-pending {
+    .badge-processing,
+    .badge-shipped,
+    .badge-pending {
         background-color: #eff6ff;
         color: #2563eb;
     }
-    .badge-processing .badge-dot, .badge-shipped .badge-dot, .badge-pending .badge-dot {
+
+    .badge-processing .badge-dot,
+    .badge-shipped .badge-dot,
+    .badge-pending .badge-dot {
         background-color: #2563eb;
     }
 
@@ -452,21 +465,21 @@ page_start(
     <a href="?tab=purchases" class="tab-link <?= $tab === 'purchases' ? 'active' : '' ?>">Purchase Records</a>
 </div>
 
-<!-- Search & Filter Bar -->
-<form method="GET" class="filter-bar">
+<?php
+// Bina Search & Filter Bar sekali, kemudian dipaparkan di dalam table card
+ob_start();
+?>
+<form method="GET" action="" class="filter-bar">
     <input type="hidden" name="tab" value="<?= e($tab) ?>">
 
-    <div class="search-input-wrap">
-        <i data-lucide="search"></i>
-        <input type="text"
-               name="q"
-               class="search-input"
-               value="<?= e($search) ?>"
-               placeholder="<?= $tab === 'suppliers' ? 'Search supplier, contact, email, phone...' : 'Search PO number, supplier, product...' ?>">
-    </div>
+    <input type="text"
+        name="q"
+        class="search-input"
+        value="<?= e($search) ?>"
+        placeholder="<?= $tab === 'suppliers' ? 'Search supplier, contact, email, phone...' : 'Search PO number, supplier, product...' ?>">
 
     <select name="status" class="filter-select" onchange="this.form.submit()">
-        <option value="">All Status</option>
+        <option value="">All statuses</option>
         <?php if ($tab === 'suppliers'): ?>
             <option value="Active" <?= strcasecmp($status, 'Active') === 0 ? 'selected' : '' ?>>Active</option>
             <option value="Inactive" <?= strcasecmp($status, 'Inactive') === 0 ? 'selected' : '' ?>>Inactive</option>
@@ -481,7 +494,7 @@ page_start(
 
     <?php if ($tab === 'purchases'): ?>
         <select name="payment" class="filter-select" onchange="this.form.submit()">
-            <option value="">All Payment</option>
+            <option value="">All payments</option>
             <option value="Paid" <?= strcasecmp($payment, 'Paid') === 0 ? 'selected' : '' ?>>Paid</option>
             <option value="Unpaid" <?= strcasecmp($payment, 'Unpaid') === 0 ? 'selected' : '' ?>>Unpaid</option>
         </select>
@@ -493,10 +506,12 @@ page_start(
         <a href="?tab=<?= e($tab) ?>" class="btn-reset">Reset</a>
     <?php endif; ?>
 </form>
+<?php $filterForm = ob_get_clean(); ?>
 
 <!-- KANDUNGAN TAB 1: SUPPLIERS -->
 <?php if ($tab === 'suppliers'): ?>
     <div class="table-card">
+        <?= $filterForm ?>
         <div class="table-responsive">
             <table class="custom-table">
                 <thead>
@@ -517,11 +532,11 @@ page_start(
                         </tr>
                     <?php else: ?>
                         <?php foreach ($suppliers as $s): ?>
-                            <?php 
-                                $name = $s['supplier_name'];
-                                $supplies = $supplies_map[$name] ?? 'General Hardware';
-                                $balance  = (float)($s['outstanding_balance'] ?? 0.00);
-                                $isActive = (strtolower($s['supplier_status']) === 'active');
+                            <?php
+                            $name = $s['supplier_name'];
+                            $supplies = !empty($s['supplies']) ? $s['supplies'] : 'General Hardware';
+                            $balance  = (float)($s['outstanding_balance'] ?? 0.00);
+                            $isActive = (strtolower($s['supplier_status']) === 'active');
                             ?>
                             <tr>
                                 <td>
@@ -553,10 +568,10 @@ page_start(
                                     <div class="action-buttons">
                                         <!-- VIEW POPUP (supplier/view.php) -->
                                         <?= ib("/supplier-purchase/supplier/view.php?id=" . $s['supplier_id'], "eye") ?>
-                                        
+
                                         <!-- EDIT POPUP (supplier/edit.php) -->
                                         <?= ib("/supplier-purchase/supplier/edit.php?id=" . $s['supplier_id'], "pencil") ?>
-                                        
+
                                         <!-- DELETE POPUP (supplier/delete.php) -->
                                         <?= ib("/supplier-purchase/supplier/delete.php?id=" . $s['supplier_id'], "trash-2") ?>
                                     </div>
@@ -569,9 +584,10 @@ page_start(
         </div>
     </div>
 
-<!-- KANDUNGAN TAB 2: PURCHASE RECORDS -->
+    <!-- KANDUNGAN TAB 2: PURCHASE RECORDS -->
 <?php else: ?>
     <div class="table-card">
+        <?= $filterForm ?>
         <div class="table-responsive">
             <table class="custom-table">
                 <thead>
@@ -593,9 +609,9 @@ page_start(
                         </tr>
                     <?php else: ?>
                         <?php foreach ($purchases as $p): ?>
-                            <?php 
-                                $statusClass = 'badge-' . strtolower($p['purchase_status']);
-                                $items = !empty($p['items_summary']) ? $p['items_summary'] : 'No items recorded';
+                            <?php
+                            $statusClass = 'badge-' . strtolower($p['purchase_status']);
+                            $items = !empty($p['items_summary']) ? $p['items_summary'] : 'No items recorded';
                             ?>
                             <tr>
                                 <!-- PO ID & Reference -->
@@ -633,9 +649,9 @@ page_start(
 
                                 <!-- Payment Status Badge -->
                                 <td>
-                                    <?php 
-                                        $payStatus = $p['payment_status'] ?? 'Unpaid';
-                                        $isPaid = (strtolower($payStatus) === 'paid'); 
+                                    <?php
+                                    $payStatus = $p['payment_status'] ?? 'Unpaid';
+                                    $isPaid = (strtolower($payStatus) === 'paid');
                                     ?>
                                     <span class="badge <?= $isPaid ? 'badge-paid' : 'badge-unpaid' ?>">
                                         <span class="badge-dot"></span>
@@ -670,7 +686,7 @@ page_start(
     </div>
 <?php endif; ?>
 
-<?php 
+<?php
 // 6. Tutup Layout Menggunakan page_end()
-page_end(); 
+page_end();
 ?>
